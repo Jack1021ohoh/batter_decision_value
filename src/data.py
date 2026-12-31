@@ -43,6 +43,8 @@ CACHE_COLUMNS = [
     # identity
     'game_pk', 'game_date', 'game_type', 'at_bat_number', 'pitch_number',
     'batter', 'pitcher', 'stand', 'p_throws',
+    # context for the dashboard's at-bat page, never features. `player_name` is the pitcher.
+    'player_name', 'home_team', 'away_team', 'inning_topbot',
     # outcome
     'description', 'events', 'type', 'delta_run_exp',
     # location and the trajectory needed to move it between planes
@@ -213,7 +215,8 @@ def build_cache(years, overwrite: bool = False) -> list[Path]:
         df = pd.read_csv(src, usecols=CACHE_COLUMNS, low_memory=False)
         df['season'] = year
         df['game_date'] = pd.to_datetime(df['game_date'])
-        for col in ('stand', 'p_throws', 'description', 'events', 'type', 'pitch_type'):
+        for col in ('stand', 'p_throws', 'description', 'events', 'type', 'pitch_type',
+                    'player_name', 'home_team', 'away_team', 'inning_topbot'):
             df[col] = df[col].astype('category')
         df.to_parquet(out, index=False)
         written.append(out)

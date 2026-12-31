@@ -30,10 +30,11 @@ This framework separates the two.
 | `notebooks/v2_baseline.ipynb` | v1 plus a binary hot-zone flag |
 | `notebooks/v3.ipynb` | the metric choice, the pitch-frame and hot-zone ladder, the take-model check, contamination |
 | `notebooks/v4_decomposition.ipynb` | the swing decomposed into whiff / foul / in play, against a direct regression |
-| **`notebooks/v5_in_play.ipynb`** | a ball in play valued as events; the two outputs built on it |
-| **`notebooks/v6_shrink.ipynb`** | the personalized swing values shrunk toward the generic ones |
+| `notebooks/v5_in_play.ipynb` | a ball in play valued as events; the two outputs built on it |
+| `notebooks/v6_shrink.ipynb` | the personalized swing values shrunk toward the generic ones |
+| **`notebooks/v7_release_angle.ipynb`** | release point and approach angle; release point joins both outputs |
 | **`notebooks/final_models.ipynb`** | the two outputs refitted on every development season, saved, and scored on 2026 |
-| **`dashboard/`** | a Streamlit app for the 2026 scores — leaderboard, hitter pages, comparisons |
+| **`dashboard/`** | a Streamlit app for the 2026 scores — leaderboard, hitter pages, pitch-by-pitch at-bats, comparisons |
 
 Every model result is **held out**: each of 2023, 2024 and 2025 is scored by a
 model that never saw it. 2026 is kept out of model selection, but it is not a
@@ -53,27 +54,28 @@ interval from resampling games; calibration checks the winner; the
 player-metric checks (below) are guardrails. They show a score is stable and
 plausible, but cannot show a model is right.
 
-### The two outputs (v5, v6)
+### The two outputs (v5–v7)
 
 | output | question | chase \| zone-swing | zone-swing \| chase | split-half | YoY R² | Zone% \|r\| | next-season partial r |
 |---|---|---|---|---|---|---|---|
-| **generic** | a good decision for a typical hitter? | −0.910 | 0.689 | 0.816 | 0.583 | 0.276 | 0.094 |
-| **personalized** | a good decision for *this* hitter? | −0.888 | 0.627 | 0.833 | 0.598 | 0.224 | 0.144 |
+| **generic** | a good decision for a typical hitter? | −0.911 | 0.693 | 0.822 | 0.585 | 0.281 | 0.085 |
+| **personalized** | a good decision for *this* hitter? | −0.888 | 0.627 | 0.838 | 0.603 | 0.227 | 0.135 |
 
 Both model a swing as what it produces — a whiff, a foul, or a ball in play —
 and a ball in play as one of six events (single, double, triple, home run, out,
 error), each weighted by its run value in the count. Both use the full pitch
-frame (batter-frame location, handedness, velocity, movement, pitch type) and
+frame (batter-frame location, handedness, velocity, movement, pitch type,
+release point) and
 score each decision with `signed_edge`, the value of the chosen action minus the
 alternative. The personalized model adds each hitter's hot zone to the
 in-play-event model and his whiff and foul tendencies to the outcome model, and
-keeps about two thirds of what those add (k = 0.68; v6): taken at full strength
+keeps about 70% of what those add (k = 0.70; v6, v7): taken at full strength
 they overstated hitters' differences, as noisy two-season estimates do. It is
 the most accurate model found; its score is more reliable, less contaminated
 and more predictive, and tracks plate discipline a little less — by design,
 since the right decision for a hitter who punishes strikes differs from the
-right decision for a typical one. The two correlate 0.972 across
-hitter-seasons.
+right decision for a typical one. The two scores
+are close: they correlate 0.970 across hitter-seasons (v6).
 
 ### The final models
 
@@ -83,10 +85,10 @@ and scores 2026 from the reloaded files. On 2026, out of regime, they hold up:
 
 | | swing MSE vs count-only | take MSE vs count-only | swing calibration slope |
 |---|---|---|---|
-| generic | −1.98% | −74.3% | 1.003 |
-| personalized | −2.18% | −74.5% | 0.996 |
+| generic | −2.02% | −74.4% | 1.002 |
+| personalized | −2.24% | −74.8% | 1.001 |
 
-The 2026 personalized leaderboard is led by Torres, Seager, Soto, Will Smith and
+The 2026 personalized leaderboard is led by Torres, Soto, Seager, Will Smith and
 Nick Kurtz; Báez, Edmundo Sosa and Angel Martínez are at the bottom.
 
 ### How the models were chosen
@@ -96,14 +98,16 @@ better; takes in brackets where they move):
 
 | step | swing MSE, paired (95% interval) |
 |---|---|
-| v1 → v3's full pitch frame | −0.264% (−0.294, −0.237); takes −8.7% |
-| + hot-zone surface | −0.062% (−0.090, −0.039) |
-| v2's binary hull, vs v1 | −0.018%; takes +0.27% as designed (in both models) |
-| decompose the swing, vs direct regression | −0.109% (−0.129, −0.091) |
-| + contact priors | −0.050% (−0.065, −0.035) |
-| a ball in play as events, vs regression (personalized) | −0.038% (−0.056, −0.018) |
-| the same, generic | −0.012% (−0.025, +0.002) — a tie |
-| keep two thirds of personalization (k = 0.68), vs all of it | −0.042% (−0.050, −0.032) |
+| v1 → v3's full pitch frame | −0.256% (−0.288, −0.229); takes −8.5% |
+| + hot-zone surface | −0.081% (−0.113, −0.057) |
+| v2's binary hull, vs v1 | −0.015%; takes +0.37% as designed (in both models) |
+| decompose the swing, vs direct regression | −0.111% (−0.132, −0.087) |
+| + contact priors | −0.054% (−0.070, −0.039) |
+| a ball in play as events, vs regression (personalized) | −0.033% (−0.050, −0.012) |
+| the same, generic | −0.017% (−0.031, −0.002) |
+| keep 70% of personalization (k = 0.70), vs all of it | −0.038% (−0.046, −0.029) |
+| + release point (personalized) | −0.050% (−0.065, −0.036); takes −0.23% |
+| the same, generic | −0.047% (−0.061, −0.034) |
 
 The swing figures are small because most of a swing's squared error is outcome
 luck; the paired comparison cancels it, which is why the intervals sit well
@@ -113,34 +117,36 @@ every time — contact skill cannot change an umpire's call.
 ### Each version
 
 Held out 2023–25 on the same personalized folds and learner. v1 and v2 score
-the value of the action taken, because that is their design; v3–v6 score
+the value of the action taken, because that is their design; v3–v7 score
 `signed_edge`. The model columns compare across every row; the player checks
 compare within a metric.
 
 | version | swing MSE vs count-only | swing calibration slope | take MSE vs count-only | chase \| zone-swing | zone-swing \| chase | split-half | YoY R² | Zone% \|r\| | next-season |
 |---|---|---|---|---|---|---|---|---|---|
-| v1 — location, count | −1.61% | 1.067 | −67.2% | −0.890 | 0.678 | 0.763 | 0.538 | 0.116 | 0.129 |
-| v2 — + binary hull (both models) | −1.63% | 1.056 | −67.1% | −0.803 | 0.548 | 0.794 | 0.540 | 0.058 | 0.129 |
-| v3 — full pitch frame + hot zone | −1.93% | 1.042 | −70.1% | −0.887 | 0.660 | 0.844 | 0.630 | 0.172 | 0.166 |
-| v4 generic — decomposed, pitch frame | −1.95% | 1.044 | −70.1% | −0.914 | 0.706 | 0.816 | 0.583 | 0.270 | 0.100 |
-| v4 personalized — + hot zone, contact priors | −2.09% | 0.960 | −70.1% | −0.862 | 0.582 | 0.847 | 0.615 | 0.184 | 0.173 |
-| **v5 generic** (unchanged in v6) — + in-play events | −1.96% | 1.017 | −70.1% | −0.910 | 0.689 | 0.816 | 0.583 | 0.276 | 0.094 |
-| v5 personalized — + in-play events | −2.12% | 0.956 | −70.1% | −0.864 | 0.576 | 0.844 | 0.606 | 0.198 | 0.159 |
-| **v6 personalized** — shrunk toward generic | −2.16% | 1.007 | −70.1% | −0.888 | 0.627 | 0.833 | 0.598 | 0.224 | 0.144 |
+| v1 — location, count | −1.59% | 1.067 | −67.5% | −0.892 | 0.686 | 0.766 | 0.541 | 0.117 | 0.126 |
+| v2 — + binary hull (both models) | −1.61% | 1.057 | −67.4% | −0.804 | 0.553 | 0.798 | 0.544 | 0.061 | 0.122 |
+| v3 — full pitch frame + hot zone | −1.93% | 1.037 | −70.2% | −0.884 | 0.655 | 0.846 | 0.633 | 0.173 | 0.158 |
+| v4 generic — decomposed, pitch frame | −1.93% | 1.056 | −70.2% | −0.915 | 0.711 | 0.818 | 0.586 | 0.272 | 0.094 |
+| v4 personalized — + hot zone, contact priors | −2.09% | 0.977 | −70.2% | −0.862 | 0.582 | 0.849 | 0.619 | 0.187 | 0.164 |
+| v5 generic (unchanged in v6) — + in-play events | −1.94% | 1.016 | −70.2% | −0.911 | 0.691 | 0.819 | 0.585 | 0.280 | 0.088 |
+| v5 personalized — + in-play events | −2.12% | 0.957 | −70.2% | −0.864 | 0.572 | 0.846 | 0.612 | 0.202 | 0.152 |
+| v6 personalized — shrunk toward generic | −2.16% | 1.008 | −70.2% | −0.887 | 0.623 | 0.835 | 0.603 | 0.226 | 0.137 |
+| **v7 generic** — + release point | −1.98% | 1.014 | −70.3% | −0.911 | 0.693 | 0.822 | 0.585 | 0.281 | 0.085 |
+| **v7 personalized** — + release point | −2.19% | 1.005 | −70.3% | −0.888 | 0.627 | 0.838 | 0.603 | 0.227 | 0.135 |
 
-**v1 → v2: not better.** The hull helps the swing model by 0.018% of MSE and
-hurts the take model by 0.27%, because v2 feeds a contact feature to a model of
+**v1 → v2: not better.** The hull helps the swing model by 0.015% of MSE and
+hurts the take model by 0.37%, because v2 feeds a contact feature to a model of
 an umpire's call. Its score gains reliability and loses construct validity
-(zone-swing | chase 0.678 → 0.548): the flag mostly marks the middle of the
+(zone-swing | chase 0.686 → 0.553): the flag mostly marks the middle of the
 zone, so it pulls the score toward "is he a good hitter" more than it improves
 the model.
 
 **v1 → v3: better on every model column.** The full pitch frame cuts take MSE
-by 8.7% and swing MSE by 0.26%, and the hot-zone surface — in the swing model
-only — cuts swing MSE a further 0.06%. With the metric held at `signed_edge`,
-v1's features score YoY 0.594, Zone% 0.298 and next-season 0.084; v3's are
-more reliable (0.630), less contaminated (0.172) and more predictive (0.166),
-at a construct-validity cost (−0.921 / +0.703 → −0.887 / +0.660) that comes
+by 8.5% and swing MSE by 0.26%, and the hot-zone surface — in the swing model
+only — cuts swing MSE a further 0.08%. With the metric held at `signed_edge`,
+v1's features score YoY 0.598, Zone% 0.301 and next-season 0.081; v3's are
+more reliable (0.633), less contaminated (0.173) and more predictive (0.158),
+at a construct-validity cost (−0.922 / +0.705 → −0.884 / +0.655) that comes
 entirely from the hot zone. v3's row is its selected model as that notebook
 reports it — recalibrated on early-stopping games, a step later found not to
 help.
@@ -155,23 +161,30 @@ the question: a good decision for a typical hitter, or for this one.
 
 **v4 → v5: a ball in play as events.** Predicting the odds of each in-play
 event, rather than regressing its run value, makes the personalized model more
-accurate (−0.038%) and ties for the generic one. The gain rests mainly on one
-fold, and the guardrails move slightly the wrong way (personalized YoY 0.615 →
-0.606, Zone% 0.184 → 0.198). Both outputs use it — the generic one by decision
-rather than by the rule, so the two outputs differ only in their hitter
-features. It also makes personalization readable: a hitter's hot zone raises his
-home-run odds by up to 1.7 points and lowers his out odds by 2.2.
+accurate (−0.033%) and, by a narrow margin, the generic one too (−0.017%). The
+personalized gain rests mainly on one fold, and the guardrails move slightly the
+wrong way (personalized YoY 0.619 → 0.612, Zone% 0.187 → 0.202). Both outputs
+use it, so they differ only in their hitter features. It also makes
+personalization readable: a hitter's hot zone raises his home-run odds by up to
+1.7 points and lowers his out odds by 2.3.
 
-**v5 → v6: personalization at two thirds strength.** The personalized swing
+**v5 → v6: personalization at about 70% strength.** The personalized swing
 model was steadily over-spread — its differences between pitches about 5% too
-large. Pulling its swing value about a third of the way back toward the generic
-one, `q_generic + 0.68 · (q_personalized − q_generic)`, makes it more accurate
-in every held-out season (−0.042%) and calibrated (slope 0.95 → 1.01). k was
-fitted on held-out swings and came out the same in each season (0.66–0.73): the
-hitter priors point the right way but were believed about 1.5 times too
+large. Pulling its swing value about 30% of the way back toward the generic one,
+`q_generic + 0.70 · (q_personalized − q_generic)`, makes it more accurate
+in every held-out season (−0.038%) and calibrated (slope 0.96 → 1.01). k was
+fitted on held-out swings and came out about the same in each season (0.68–0.74): the
+hitter priors point the right way but were believed about 1.4 times too
 strongly, as noisy two-season estimates are. Construct validity improves
-(−0.864 / +0.576 → −0.888 / +0.627); reliability and next-season validity give a
+(−0.864 / +0.572 → −0.887 / +0.623); reliability and next-season validity give a
 little back.
+
+**v6 → v7: where the ball was released.** Release side, height and extension make
+both models of both outputs more accurate: swings by about 0.05%, takes by
+0.23%. The approach angle at the plate helps almost as much alone and adds
+nothing once release point is in. The scores barely move (r = 0.999). The gain is
+not confirmed for pitchers the model has never seen, so part of it may be
+recognizing pitchers.
 
 **The metric is a trade, not a clean win.** By the criterion fixed before any
 numbers, a sign-only score (+1 right, −1 wrong) has better construct validity.
@@ -179,22 +192,22 @@ numbers, a sign-only score (+1 right, −1 wrong) has better construct validity.
 and registers a feature that changes how much a swing is worth without
 flipping the decision. The magnitude carries a pitch-mix contamination the
 field shares and this project has not solved. It is worst on the generic
-output (Zone% r 0.379 with production held fixed) and smaller on the
-personalized one (0.350) — see [`FINDINGS.md`](FINDINGS.md).
+output (Zone% r 0.383 with production held fixed) and smaller on the
+personalized one (0.355; both from v6) — see [`FINDINGS.md`](FINDINGS.md).
 
 **Calibration is close.** v1's original fixed settings left the swing model's
 values about a fifth too compressed; every version now uses early stopping,
 which fixes most of it. Two linear recalibration maps then failed, because the
 remainder moved from fold to fold. What worked was the shrink: the personalized
-output's steady over-spread is gone (slopes 0.98–1.04 held out, 0.996 on 2026),
-and the generic output is close (0.98–1.06).
+output's steady over-spread is gone (slopes 0.97–1.03 held out, 1.001 on 2026),
+and the generic output is close (0.97–1.06).
 
 **Against simple benchmarks**, O-Swing% is heavily contaminated (Zone% |r|
 0.421). Z-Swing% − O-Swing% is less contaminated than either output (0.114) and
-as predictive as the personalized one (next-season 0.146 against 0.144), though
-less reliable (YoY 0.557 against 0.598) — the benchmark to beat on
+as predictive as the personalized one (next-season 0.142 against 0.135), though
+less reliable (YoY 0.557 against 0.603) — the benchmark to beat on
 contamination and prediction. O-Swing% is the benchmark to beat on reliability:
-its YoY R² is 0.697, above both outputs (0.583 and 0.598).
+its YoY R² is 0.697, above both outputs (0.585 and 0.603).
 
 [`FINDINGS.md`](FINDINGS.md) collects what the data established — results, the
 metric analysis, what the EDA found (including the 2026 ABS measurement
@@ -240,35 +253,40 @@ scored = DEC.add_scores(predict_both(pitches, model))   # q_take, q_swing, edge,
 
 `pitches` needs the model's features — see `models/<output>/meta.json`; the
 personalized model also needs the hitter priors from `features.season_hot_zone`
-and `features.season_contact_priors`. The 2026 scores are already in
+and `features.season_contact_priors`, and both need the release features from
+`features.add_release_angle`. The 2026 scores are already in
 `models/pitch_values_2026.parquet` (per pitch, both outputs) and
 `models/hitter_scores_2026.parquet` (per qualified hitter, with names).
 
 ### Dashboard
 
-A Streamlit app over the 2026 personalized scores — the most accurate model: a searchable
-leaderboard (click a name to open that hitter); a page per hitter with
-Savant-style percentile rankings, his decision value by location (swings and
-takes), by count and through the season, and his best and costliest decisions (ranked against what a typical hitter
-does with the same pitch, so obvious takes don't crowd the list);
-two hitters side by side; and a page explaining the method.
+A Streamlit app over the 2026 personalized scores — the most accurate model: a
+searchable leaderboard (click a name to open that hitter); a page per hitter
+with Savant-style percentile rankings, his decision value by location (swings
+and takes), by count and through the season, and his best and costliest
+decisions (ranked against what a typical hitter does with the same pitch, so
+obvious takes don't crowd the list); any at-bat pitch by pitch — click a pitch
+to see what swinging and taking were worth, and how a whiff, a foul and a ball
+in play add up to it; two hitters side by side; and a page explaining the
+method.
 
 ```bash
 uv sync --group dashboard
-uv run python dashboard/build_data.py     # after final_models.ipynb; ~25 s first time, ~1 s after
+uv run python dashboard/build_data.py     # after final_models.ipynb; about a minute the first time, seconds after
 uv run streamlit run dashboard/app.py
 ```
 
-`build_data.py` aggregates `models/*_2026.parquet` into the small tables the
-app reads (`dashboard/data/`, gitignored); re-run it whenever the final models
-are refitted. Launch from the repository root: Streamlit reads its theme (the
-larger base font) from `.streamlit/config.toml` in the launch directory.
+`build_data.py` aggregates `models/*_2026.parquet` into the tables the app reads
+(with the season's cached pitches for the at-bat page) (`dashboard/data/`,
+gitignored); re-run it whenever the final models are refitted. Launch from the
+repository root: Streamlit reads its theme (the larger base font) from
+`.streamlit/config.toml` in the launch directory.
 
 ## Layout
 
 ```
 src/data.py                       loading, caching, cleaning, 2026 harmonization, the common zone
-src/features.py                   hitter features: prior-season hull, location surfaces (hot zone, contact priors)
+src/features.py                   hitter features (prior-season hull, hot zone, contact priors); release point and approach angle
 src/baselines.py                  the two action models (take, swing), the shared learner, how they score a pitch
 src/decomposition.py              the whiff / foul / in-play swing model; the shrunk personalized output; save / load
 src/decision.py                   the per-pitch decision scores (signed_edge selected)
@@ -282,6 +300,7 @@ notebooks/v3.ipynb                metric choice, pitch frame, take-model check, 
 notebooks/v4_decomposition.ipynb  swing decomposition vs direct twin
 notebooks/v5_in_play.ipynb        a ball in play valued as events; the two outputs
 notebooks/v6_shrink.ipynb         the personalized swing values shrunk toward the generic ones
+notebooks/v7_release_angle.ipynb  release point and approach angle
 notebooks/final_models.ipynb      final models: fitted, saved, scored on 2026
 
 dashboard/build_data.py           aggregates the 2026 scores into the dashboard's tables

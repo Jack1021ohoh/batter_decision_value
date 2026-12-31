@@ -24,6 +24,9 @@ builds one for any per-row quantity from a fixed prior window:
   prior);
 * `season_contact_priors` -- whiff and foul rates per swing (Track B's contact
   priors).
+
+**Release point and approach angle** (`add_release_angle`) describe the pitch, not
+the hitter, so they need no prior seasons.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from scipy.spatial import ConvexHull, QhullError
+
+from . import data as D
 
 #: Outcomes that are balls in play, i.e. rows that can carry an exit velocity.
 BIP_OUTCOMES = ('single', 'double', 'triple', 'home_run', 'field_out', 'field_error')
@@ -333,3 +338,35 @@ def season_contact_priors(df: pd.DataFrame, window: int = PRIOR_WINDOW) -> pd.Da
     """
     return season_surface(df, swings_with_outcome(df), ['_whiff', '_foul'],
                           ['prior_whiff', 'prior_foul'], window)
+
+
+# --------------------------------------------------------------------------
+# Release point and approach angle
+# --------------------------------------------------------------------------
+
+RELEASE_FEATURES = ['release_x_bat', 'release_pos_z', 'release_extension']
+ANGLE_FEATURES = ['vaa', 'haa_bat']
+
+
+def add_release_angle(df: pd.DataFrame) -> pd.DataFrame:
+    """Add the pitch's release side and its approach angles at the plate.
+
+    * `release_x_bat` -- `release_pos_x` in the batter frame, mirrored as
+      `plate_x_bat` is: positive = released from his inside.
+    * `vaa` -- vertical approach angle in degrees; negative = falling.
+    * `haa_bat` -- horizontal approach angle in degrees, batter frame; positive
+      = moving toward him.
+
+    The angles are the direction of travel at the middle of the plate, the plane
+    every location here is on, from the velocity and acceleration Statcast
+    gives at y = 50 ft. Published figures use the front of the plate and so
+    differ slightly. `release_pos_z` and `release_extension` are used as recorded.
+    """
+    df = df.copy()
+    side = np.where(df['stand'].astype(str) == 'R', -1.0, 1.0)
+    t = D._time_to_plane(df, D.Y_MIDDLE)
+    toward_plate = -(df['vy0'] + df['ay'] * t)
+    df['release_x_bat'] = side * df['release_pos_x']
+    df['vaa'] = np.degrees(np.arctan2(df['vz0'] + df['az'] * t, toward_plate))
+    df['haa_bat'] = side * np.degrees(np.arctan2(df['vx0'] + df['ax'] * t, toward_plate))
+    return df
