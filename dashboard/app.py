@@ -34,19 +34,27 @@ RANK_WIDTH, NAME_WIDTH, ROW_HEIGHT = 70, 210, 40
 FONT = 16             # chart text, px; the page's base size is in .streamlit/config.toml
 # Savant's percentile palette: blue (poor) through grey to red (great).
 PCT_COLORS = [[0, '#3661ad'], [0.5, '#c8c8c8'], [1, '#d82129']]
+WORSE, BETTER = PCT_COLORS[0][1], PCT_COLORS[2][1]
+INK, MUTED, FADED = '#262730', '#8a8d93', '#b9bbc0'
 
 st.set_page_config(page_title='Batter Decision Value', layout='wide')
 
 
 @st.cache_data
 def load() -> dict[str, pd.DataFrame]:
-    missing = [n for n in ('hitters', 'location', 'counts', 'dates', 'top_decisions', 'league')
+    missing = [n for n in ('hitters', 'location', 'counts', 'dates', 'top_decisions', 'league', 'at_bats')
                if not (DATA / f'{n}.parquet').exists()]
     if missing:
         st.error(f'Missing {missing} in {DATA}. Run `uv run python dashboard/build_data.py` first.')
         st.stop()
     return {n: pd.read_parquet(DATA / f'{n}.parquet')
             for n in ('hitters', 'location', 'counts', 'dates', 'top_decisions', 'league')}
+
+
+@st.cache_data(max_entries=50)
+def hitter_pitches(b: int, version: float) -> pd.DataFrame:
+    """One hitter's at-bats; `version` is the file's timestamp, so a rebuild is picked up."""
+    return pd.read_parquet(DATA / 'at_bats.parquet', filters=[('batter', '==', b)])
 
 
 T = load()
@@ -60,7 +68,10 @@ NAMES = dict(zip(H['batter'], H['name'].fillna(H['batter'].astype(str))))
 
 st.sidebar.title('Batter Decision Value')
 st.sidebar.caption(f'{SEASON} regular season · {len(H)} qualified hitters (≥500 pitches)')
-page = st.sidebar.radio('Page', ['Leaderboard', 'Hitter', 'Compare', 'About'], key='page')
+# Streamlit forgets a picker that is not on the page; keep the last hitter viewed.
+if 'hitter' in st.session_state:
+    st.session_state['hitter'] = st.session_state['hitter']
+page = st.sidebar.radio('Page', ['Leaderboard', 'Hitter', 'At-bat', 'Compare', 'About'], key='page')
 st.sidebar.caption('Scores: 100 = average qualified hitter, 10 points = one standard deviation.')
 
 # Streamlit keeps the scroll position across reruns; start a newly opened page at the top.
@@ -87,6 +98,34 @@ def open_hitter(batters: list[int]) -> None:
     if cells and cells[0][1] == 'hitter':
         st.session_state['hitter'] = batters[cells[0][0]]
         st.session_state['page'] = 'Hitter'
+
+
+def open_at_bat(b: int, key: str, rows: list[tuple[int, int, int]]) -> None:
+    """Click on a best or costliest decision: open its at-bat with that pitch selected."""
+    cells = st.session_state[key].selection.cells
+    if cells:
+        game, pa, pitch = rows[cells[0][0]]
+        st.session_state['hitter'] = b
+        st.session_state[f'game_{b}'] = game
+        st.session_state[f'pa_{b}_{game}'] = pa
+        st.session_state[f'pitch_{b}_{game}_{pa}'] = pitch
+        st.session_state['page'] = 'At-bat'
+
+
+def open_page(name: str) -> None:
+    st.session_state['page'] = name
+
+
+def pick_pitch(chart: str, target: str) -> None:
+    points = st.session_state[chart].selection.points
+    if points:
+        st.session_state[target] = int(points[0]['customdata'][0])
+
+
+def pick_row(table: str, target: str, numbers: list[int]) -> None:
+    cells = st.session_state[table].selection.cells
+    if cells:
+        st.session_state[target] = numbers[cells[0][0]]
 
 
 def styled(fig: go.Figure, **layout) -> go.Figure:
@@ -191,16 +230,165 @@ def trend_chart(b: int) -> go.Figure:
                   legend=dict(orientation='h', y=1.15))
 
 
-def decisions_table(b: int, kind: str) -> pd.DataFrame:
+def show_decisions(b: int, kind: str) -> None:
+    """A best / costliest table; clicking a row opens that at-bat."""
     d = T['top_decisions']
     d = d[(d['batter'] == b) & (d['output'] == OUT) & (d['kind'] == kind)]
     d = d.sort_values('over_typical', ascending=(kind == 'worst'))
-    return pd.DataFrame({
+    table = pd.DataFrame({
         'date': pd.to_datetime(d['game_date']).dt.date, 'count': d['count'], 'pitch': d['pitch_type'],
         'zone': np.where(d['in_zone'], 'in', 'out'), 'decision': np.where(d['swing'], 'swing', 'take'),
         'outcome': d['outcome'], 'league swing %': (d['league_p_swing'] * 100).round(0),
         'over a typical hitter': d['over_typical'].round(3), 'decision value': d['signed_edge'].round(3),
         'value of swinging': d['q_swing'].round(3), 'value of taking': d['q_take'].round(3)})
+    key = f'decisions_{kind}'
+    rows = [tuple(map(int, r)) for r in d[['game_pk', 'at_bat_number', 'pitch_number']].to_numpy()]
+    st.dataframe(table.style.format(precision=3).format('{:.0f}', subset=['league swing %'])
+                 .set_properties(subset=['date'], color='#1c62c4'), hide_index=True, width='stretch', key=key,
+                 on_select=partial(open_at_bat, b, key, rows), selection_mode='single-cell')
+
+
+def runs(v: float) -> str:
+    """A run value to three decimals, with a real minus sign and no signed zero."""
+    return '0.000' if abs(v) < 5e-4 else f'{v:+.3f}'.replace('-', '\u2212')
+
+
+def ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def zone_chart(pa: pd.DataFrame, chosen: int) -> go.Figure:
+    """The at-bat's pitches from the catcher's view; each one can be clicked."""
+    top, bot = pa['zone_top'].iloc[0], pa['zone_bot'].iloc[0]
+    d = pa.dropna(subset=['x', 'z'])
+    reach = max(2.3, d['x'].abs().max() + 0.3) if len(d) else 2.3
+    low, high = (min(0, d['z'].min() - 0.3), max(4.5, d['z'].max() + 0.3)) if len(d) else (0, 4.5)
+    w = PLATE_HALF_WIDTH
+    fig = go.Figure()
+    fig.add_shape(type='rect', x0=-w, x1=w, y0=bot, y1=top, line=dict(color=INK, width=2), layer='below')
+    fig.add_shape(type='path', path=f'M {-w} 0.32 L {w} 0.32 L {w} 0.2 L 0 0.06 L {-w} 0.2 Z', layer='below',
+                  line=dict(color=MUTED, width=1.5), fillcolor='#f3f3f3')
+    side = -1 if pa['stand'].iloc[0] == 'R' else 1          # catcher's view: a righty stands on the left
+    fig.add_annotation(x=side * 1.95, y=2.4, text='batter<br>stands<br>here', showarrow=False,
+                       font=dict(size=FONT - 2, color=MUTED))
+    for r in sorted(d.itertuples(), key=lambda r: r.pitch_number == chosen):      # the chosen one on top
+        now = r.pitch_number == chosen
+        ink = INK if now else FADED
+        value = f'Decision {runs(r.signed_edge)} runs' if r.scored else 'Not scored'
+        speed = '' if pd.isna(r.mph) else f', {r.mph:.0f} mph'
+        fig.add_trace(go.Scatter(
+            x=[r.x], y=[r.z], mode='markers+text', text=[str(r.pitch_number)], customdata=[[r.pitch_number]],
+            showlegend=False, selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+            textfont=dict(size=FONT if now else FONT - 2, color='white' if r.swing else ink),
+            marker=dict(size=36 if now else 28, color=ink if r.swing else 'white', line=dict(color=ink, width=2.5)),
+            hovertemplate=f"Pitch {r.pitch_number}, {r.count}<br>{r.pitch}{speed}<br>"
+                          f"{'Swing' if r.swing else 'Take'}: {r.result}<br>{value}<extra></extra>"))
+    fig.update_xaxes(range=[-reach, reach], visible=False, fixedrange=True)
+    fig.update_yaxes(range=[low, high], visible=False, fixedrange=True, scaleanchor='x')
+    fig.update_layout(height=500, margin=dict(l=0, r=0, t=0, b=0), dragmode=False, hoverdistance=5)
+    return fig
+
+
+def swing_value_chart(r: pd.Series, limit: float) -> go.Figure:
+    """What a whiff, a foul and a ball in play each add to the value of swinging.
+
+    `limit` sets the axis, shared by the whole at-bat so its pitches compare.
+    """
+    rows = [(f'{name}  {r[p]:.0%}', r[v]) for name, p, v in
+            (('Whiff', 'p_whiff', 'runs_whiff'), ('Foul', 'p_foul', 'runs_foul'), ('In play', 'p_bip', 'runs_bip'))]
+    rows.append(('<b>Swinging</b>', r['q_swing']))
+    labels, values = [lab for lab, _ in rows][::-1], [v for _, v in rows][::-1]
+    fig = go.Figure(go.Bar(x=values, y=labels, orientation='h', width=0.42,
+                           marker=dict(color=[BETTER if v >= 0 else WORSE for v in values]),
+                           hovertemplate='%{y}: %{x:+.3f} runs<extra></extra>'))
+    for y, v in zip(labels, values):
+        fig.add_annotation(xref='paper', x=1, xanchor='left', y=y, showarrow=False, font=dict(size=FONT, color=INK),
+                           text=f'<b>{runs(v)}</b>' if 'Swinging' in y else runs(v))
+    fig.add_shape(type='line', xref='paper', x0=0, x1=1.15, y0=0.5, y1=0.5, line=dict(color='#d5d6da', width=1))
+    fig.update_xaxes(range=[-limit, limit], showgrid=False, showticklabels=False, zeroline=True,
+                     zerolinecolor=MUTED, fixedrange=True)
+    fig.update_yaxes(showgrid=False, ticksuffix='   ', automargin=True, tickfont=dict(size=FONT, color=INK),
+                     fixedrange=True)
+    fig.update_layout(height=210, margin=dict(l=0, r=80, t=5, b=5))
+    return fig
+
+
+def pitch_details(r: pd.Series, limit: float) -> None:
+    speed = '' if pd.isna(r['mph']) else f", {r['mph']:.0f} mph"
+    if not r['scored']:
+        thrown = pd.notna(r['x'])
+        st.subheader(f"{r['count']} · {r['pitch']}{speed}" if thrown else f"{r['count']} · Pitch {r['pitch_number']}")
+        st.info(f"**Not scored.** {r['result']}. {r['why_not']} It doesn't count toward his score.")
+        return
+    action = 'swing' if r['swing'] else 'take'
+    st.subheader(f"{r['count']} · {r['pitch']}{speed}")
+    c1, c2 = st.columns(2)
+    c1.metric('Decision', action.capitalize())
+    c2.metric('Result (not part of the score)', r['result'])
+    if r['bunt']:
+        st.caption('Bunt attempt, scored as a swing')
+    c1, c2, c3 = st.columns(3)
+    c1.metric('This decision (runs)', runs(r['signed_edge']), 'better choice' if r['signed_edge'] > 0 else 'worse choice',
+              delta_color='off', delta_arrow='off', help='Value of what he did minus the alternative')
+    c2.metric('Value of swinging (runs)', runs(r['q_swing']))
+    c3.metric('Value of taking (runs)', runs(r['q_take']))
+    same = r['league_p_swing'] if r['swing'] else 1 - r['league_p_swing']
+    st.markdown(f"**{same:.0%}** of hitters would also **{action}** here.")
+    st.markdown('**Where the value of swinging comes from**')
+    st.plotly_chart(swing_value_chart(r, limit), width='stretch', config={'displayModeBar': False})
+    st.caption('How likely each result is, and the runs it adds. The three add up to the value of swinging, apart from rounding.')
+
+
+def at_bat_page(b: int, games_col, pa_col) -> None:
+    d = hitter_pitches(b, (DATA / 'at_bats.parquet').stat().st_mtime)
+    games = d.drop_duplicates('game_pk').sort_values(['game_date', 'game_pk'], ascending=False)
+    # Two games on one date (a doubleheader) need telling apart; game ids run in order.
+    nth = games.sort_values('game_pk').groupby('game_date').cumcount() + 1
+    twice = games.groupby('game_date')['game_pk'].transform('size') > 1
+    game_names = {int(g.game_pk): f"{g.game_date:%b} {g.game_date.day} {g.opponent}" + (f' (game {nth[g.Index]})' if twice[g.Index] else '')
+                  for g in games.itertuples()}
+    game = games_col.selectbox('Game', list(game_names), format_func=game_names.get, key=f'game_{b}')
+
+    g = d[d['game_pk'] == game]
+    ends = g.drop_duplicates('at_bat_number', keep='last')
+    pa_names = {int(r.at_bat_number): f'{ordinal(r.inning)} inning vs. {r.pitcher_name} · {r.ending}' for r in ends.itertuples()}
+    number = pa_col.selectbox('At-bat', list(pa_names), format_func=pa_names.get, key=f'pa_{b}_{game}')
+
+    pa = g[g['at_bat_number'] == number].reset_index(drop=True)
+    numbers = pa['pitch_number'].astype(int).tolist()
+    target = f'pitch_{b}_{game}_{number}'
+    st.session_state.setdefault(target, numbers[0])
+    chosen = st.segmented_control('Pitch', numbers, key=target, required=True)
+    left, right = st.columns([5, 6], gap='large')
+    with left:
+        # A new key for each pitch clears the last click, so any pitch can be clicked again.
+        chart = f'zone_{target}_{chosen}'
+        st.markdown('**Click a pitch to see its details**')
+        st.plotly_chart(zone_chart(pa, chosen), width='stretch', config={'displayModeBar': False}, key=chart,
+                        on_select=partial(pick_pitch, chart, target), selection_mode='points')
+        st.caption("Catcher's view, with his own strike zone. Filled = swing, hollow = take. Dark = the pitch shown. "
+                   'The maps on the Hitter page are flipped so inside is always on the right.')
+    scored = pa[pa['scored']]
+    with right:
+        pieces = scored[['runs_whiff', 'runs_foul', 'runs_bip', 'q_swing']].abs().to_numpy()
+        pitch_details(pa[pa['pitch_number'] == chosen].iloc[0], 1.1 * pieces.max() if len(pieces) else 0.1)
+
+    st.divider()
+    if len(scored):
+        st.markdown(f"**At-bat total: {runs(scored['signed_edge'].sum())} runs** over {len(scored)} "
+                    f"decision{'s' if len(scored) != 1 else ''}")
+    else:
+        st.markdown('**No scored decisions in this at-bat**')
+    table = pd.DataFrame({
+        'pitch': pa['pitch_number'], 'count': pa['count'], 'type': pa['pitch'].where(pa['x'].notna(), '–'),
+        'decision': np.where(pa['scored'], np.where(pa['swing'], 'swing', 'take'), 'not scored'),
+        'result': pa['result'],
+        'decision value (runs)': [runs(v) if ok else '–' for v, ok in zip(pa['signed_edge'], pa['scored'])]})
+    key = f'pitches_{target}_{chosen}'
+    with st.container(key='pitch_table'):
+        st.dataframe(table, hide_index=True, width='stretch', key=key, selection_mode='single-cell',
+                     on_select=partial(pick_row, key, target, numbers))
+    st.caption('Values are averages for the count; they ignore runners and outs.')
 
 
 # --------------------------------------------------------------------------
@@ -285,10 +473,24 @@ elif page == 'Hitter':
     st.caption('Ranked by runs over what a typical hitter would have gained on the same pitch, so a choice '
                'nearly everyone makes (taking ball four a foot outside) earns almost nothing. '
                '"League swing %" is how often hitters swing at a pitch like it in this count.')
+    st.markdown('Click a row to open that at-bat.')
+    st.html('<style>.st-key-decisions_best .dvn-scroller, .st-key-decisions_worst .dvn-scroller '
+            '{cursor: pointer !important}</style>')
     st.markdown('**Best**')
-    st.dataframe(decisions_table(b, 'best'), hide_index=True, width='stretch')
+    show_decisions(b, 'best')
     st.markdown('**Costliest**')
-    st.dataframe(decisions_table(b, 'worst'), hide_index=True, width='stretch')
+    show_decisions(b, 'worst')
+
+elif page == 'At-bat':
+    st.html('<style>.st-key-pitch_table .dvn-scroller {cursor: pointer !important}</style>')
+    heading = st.container()
+    c1, c2, c3 = st.columns([2, 2, 3])
+    with c1:
+        b = hitter_picker('Hitter', 'hitter', default=H.sort_values(OUT, ascending=False)['name'].iloc[0])
+    with heading:
+        st.title('At-bat')
+        st.button(f"← {NAMES[b]}'s season page", on_click=open_page, args=('Hitter',), type='tertiary')
+    at_bat_page(b, c2, c3)
 
 elif page == 'Compare':
     st.title('Compare two hitters')
@@ -313,14 +515,14 @@ else:
     st.markdown(f'''
 **What the score measures.** For every pitch, two models estimate what swinging
 and what taking would be worth in runs, given the pitch (location, count,
-handedness, velocity, movement, type). A decision's value is the action the
+handedness, velocity, movement, type, release point). A decision's value is the action the
 hitter chose minus the alternative. A hitter's score is his average decision
 value, scaled so that 100 is the average qualified hitter and 10 points is one
 standard deviation.
 
 **Good for this hitter.** The swing model knows the hitter: his hot zone and
-his whiff and foul tendencies from the two previous seasons, kept at about two
-thirds strength. A slugger gains when he attacks pitches he damages; a contact
+his whiff and foul tendencies from the two previous seasons, kept at about 70%
+strength. A slugger gains when he attacks pitches he damages; a contact
 hitter is not punished for swings that suit him. This was the most accurate
 model on held-out seasons. The project also has a generic version, which asks
 whether a decision was good for a typical hitter; it answers a different
