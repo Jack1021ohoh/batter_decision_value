@@ -164,7 +164,7 @@ home-run odds by up to 1.7 points and lowers his out odds by 2.2.
 
 **v5 → v6: personalization at two thirds strength.** The personalized swing
 model was steadily over-spread — its differences between pitches about 5% too
-large. Pulling its swing value two thirds of the way back toward the generic
+large. Pulling its swing value about a third of the way back toward the generic
 one, `q_generic + 0.68 · (q_personalized − q_generic)`, makes it more accurate
 in every held-out season (−0.042%) and calibrated (slope 0.95 → 1.01). k was
 fitted on held-out swings and came out the same in each season (0.66–0.73): the
@@ -193,7 +193,8 @@ and the generic output is close (0.98–1.06).
 0.421). Z-Swing% − O-Swing% is less contaminated than either output (0.114) and
 as predictive as the personalized one (next-season 0.146 against 0.144), though
 less reliable (YoY 0.557 against 0.598) — the benchmark to beat on
-contamination and prediction.
+contamination and prediction. O-Swing% is the benchmark to beat on reliability:
+its YoY R² is 0.697, above both outputs (0.583 and 0.598).
 
 [`FINDINGS.md`](FINDINGS.md) collects what the data established — results, the
 metric analysis, what the EDA found (including the 2026 ABS measurement

@@ -338,20 +338,41 @@ def clean(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
     return df
 
 
-def drop_pitchers_batting(df: pd.DataFrame, min_pa: int = 50) -> pd.DataFrame:
-    """Remove plate appearances by pitchers (2021 NL, before the universal DH).
+def pitcher_batters(df: pd.DataFrame, max_pa: int = 100) -> pd.DataFrame:
+    """Every (season, batter) who also pitched that season, and whether he is a pitcher.
 
-    A batter is treated as a pitcher if he also appears as a pitcher that
-    season and takes fewer than `min_pa` plate appearances -- which keeps
-    two-way players such as Ohtani.
+    `pa` is his plate appearances, `bf` the batters he faced on the mound, and
+    `is_pitcher` is True when `bf > pa` and `pa < max_pa`.
+
+    Which job he mostly did is what separates the two groups. NL pitchers in
+    2021 batted up to 82 times but faced several hundred batters; a position
+    player finishing off a blowout faces a handful. A cutoff on plate
+    appearances alone cannot split them, because their ranges overlap. `max_pa`
+    protects a two-way regular in a season he faces more batters than he bats.
+
+    A plate appearance is a distinct (game_pk, at_bat_number) pair:
+    `at_bat_number` restarts in every game, so its distinct values over a season
+    top out near 85 however often a hitter bats.
     """
-    out = []
-    for season, g in df.groupby('season', observed=True):
-        pitchers = set(g['pitcher'].unique())
-        pa = g.groupby('batter')['at_bat_number'].nunique()
-        suspect = {b for b in pa.index if b in pitchers and pa[b] < min_pa}
-        out.append(g[~g['batter'].isin(suspect)])
-    return pd.concat(out, ignore_index=True)
+    pa_key = ['season', 'game_pk', 'at_bat_number']
+    pa = df.drop_duplicates(pa_key + ['batter']).groupby(['season', 'batter'], observed=True).size()
+    bf = df.drop_duplicates(pa_key + ['pitcher']).groupby(['season', 'pitcher'], observed=True).size()
+    out = pd.concat([pa.rename('pa'), bf.rename_axis(['season', 'batter']).rename('bf')],
+                    axis=1, join='inner')
+    out['is_pitcher'] = (out['bf'] > out['pa']) & (out['pa'] < max_pa)
+    return out
+
+
+def drop_pitchers_batting(df: pd.DataFrame, max_pa: int = 100) -> pd.DataFrame:
+    """Remove plate appearances by pitchers (mostly 2021 NL, before the universal DH).
+
+    `pitcher_batters` decides who counts as one. Position players who pitched
+    in a blowout and two-way players such as Ohtani are kept.
+    """
+    t = pitcher_batters(df, max_pa)
+    drop = t.index[t['is_pitcher']]
+    rows = pd.MultiIndex.from_arrays([df['season'], df['batter']])
+    return df[~rows.isin(drop)].reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------
@@ -522,8 +543,8 @@ def run_value_table(df: pd.DataFrame, years) -> pd.Series:
       graded against a different definition of value than the model learned,
       so any change in the table would count as model error -- and the season
       could not be scored until it was over;
-    * the change is small. Across all 132 cells a cell's value moves 0.007
-      runs across 2021-26 on a pitch-weighted average, at most 0.021 among the
+    * the change is small. Across all 132 cells a cell's value moves 0.006
+      runs across 2021-26 on a pitch-weighted average, at most 0.024 among the
       cells covering 95% of pitches (EDA section 3). The large swings are rare
       cells (a triple on 3-0) where a season holds a handful of events --
       sampling noise a per-season table would put into the targets.

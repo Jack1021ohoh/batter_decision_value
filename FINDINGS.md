@@ -24,6 +24,13 @@ held-out fold (train through 2025, score 2026) for model selection, the only
 one in the ABS regime. The final model is fitted through 2026 and scores 2027
 once, after every decision is locked.
 
+**Two data versions.** Statcast revised `delta_run_exp`, the source of every
+target, between the October 2026 model runs and the 30 December 2026 download:
+its values now depend on the ballpark. "The data (EDA)" below is measured on the
+new download with the corrected pitcher filter. Every model result is from the
+October data and the earlier filter, and will shift slightly when the model
+notebooks are re-run.
+
 ---
 
 ## How models are chosen
@@ -423,7 +430,10 @@ little back.
 **Benchmarks.** O-Swing% is heavily contaminated (Zone% |r| 0.421) and weakly
 predictive (0.077). Z-Swing% − O-Swing% is less contaminated than either output
 (0.114) and as predictive as the personalized one (0.146 against 0.144), though
-less reliable (YoY 0.557 against 0.598).
+less reliable (YoY 0.557 against 0.598). **O-Swing% is the most reliable of
+them all**: YoY R² 0.697, above both outputs (0.583 generic, 0.598
+personalized). How often a hitter chases is a steadier trait than how much his
+decisions are worth, and reliability alone does not make it the better measure.
 
 ---
 
@@ -462,7 +472,7 @@ for a four-seamer, 1.5 in for a curveball), so it must be converted from the
 pitch trajectory rather than offset by a constant.
 
 **The ABS zone is exactly 27%–53.5% of batter height.** In 2026 `sz_bot/sz_top`
-is 0.5047 for every batter with zero spread (27.0/53.5 = 0.5047). The common
+is 0.5047 for every batter with essentially no spread (27.0/53.5 = 0.5047). The common
 zone used throughout applies that band to MLB's listed height, available for
 every batter in every season. Listed height is rounded to the inch while ABS
 measures it more finely, so the common zone is off by up to ~0.27 in at the top
@@ -483,8 +493,8 @@ are challenged. Pitchers also threw more strikes: Zone% rose from 0.441 (2021)
 to 0.476 (2026) on the common zone.
 
 **Run values barely drift.** Across all 132 (outcome, count) cells a cell's
-value moves by 0.007 runs across six seasons on a pitch-weighted average, and by
-at most 0.021 among the cells covering 95% of pitches. The large swings are in
+value moves by 0.006 runs across six seasons on a pitch-weighted average, and by
+at most 0.024 among the cells covering 95% of pitches. The large swings are in
 rare cells (a triple or home run on 3-0), where a season holds a handful of
 events — sampling noise that a per-season table would feed into the targets.
 So one table fitted on each fold's training years is used for training and
@@ -492,13 +502,13 @@ held-out seasons alike: the held-out season is then graded against the same
 definition of value the model learned, rather than one built from its own
 outcomes.
 
-**`delta_run_exp` is a deterministic base–out–count lookup** (within-group SD
-0.00000000). Grouping by `(outcome, count)` alone averages over base–out states,
-whose means span about a quarter of a run — the price of a context-neutral
-target.
+**`delta_run_exp` is a lookup on base–out–count state and ballpark.** Within a
+state its SD is 0.0025 runs; with the venue fixed too, zero. Grouping by
+`(outcome, count)` averages over both parks and base–out states, whose means span
+about 0.12 runs — the price of a context-neutral target.
 
-**`field_error` is worth +0.460 runs against −0.250 for `field_out`**, close to
-a single. Folding them together mis-prices 6,597 events by 0.71 runs each.
+**`field_error` is worth +0.445 runs against −0.242 for `field_out`**, close to
+a single. Folding them together mis-prices 6,597 events by 0.69 runs each.
 
 **Counterfactual support is sufficient.** The thinnest cells are 3-0 off the
 plate (~22 league swings per season) but those are also the least ambiguous, so
@@ -506,8 +516,9 @@ error there cannot flip a decision. Support correlates **+0.65** with ambiguity 
 the close calls have the most data.
 
 **Exclusions.** `automatic_ball`/`automatic_strike` are non-decisions (pitch
-clock and intentional walks, ~14.0k rows). 2021 carries 402 pitcher-batters
-against 16–30 later. Overseas games are dropped; Toronto is kept.
+clock and intentional walks, ~14.0k rows). 2021 carries 390 pitcher-batters
+against 2–6 later, identified by facing more batters than they had plate
+appearances. Overseas games are dropped; Toronto is kept.
 
 
 ---

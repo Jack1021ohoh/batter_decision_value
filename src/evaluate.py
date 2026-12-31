@@ -40,7 +40,7 @@ import xgboost as xgb
 from . import data as D
 from . import decision as DEC
 from .features import BIP_OUTCOMES
-from .baselines import (SEED, ActionModels, _dmatrix, fit_v1, predict_both, predict_chosen,
+from .baselines import (SEED, ActionModels, _dmatrix, fit_direct, predict_both, predict_chosen,
                         train_early_stopped)
 
 QUALIFY_PITCHES = 500
@@ -81,7 +81,7 @@ class FoldRun:
 
 
 def run_folds(df: pd.DataFrame, features: list[str], folds=GENERIC_FOLDS,
-              in_sample: bool = False, fit=fit_v1, **fit_kwargs) -> FoldRun:
+              in_sample: bool = False, fit=fit_direct, **fit_kwargs) -> FoldRun:
     """Fit a variant on each fold and score only the season it held out.
 
     Per fold, everything that is learned is learned from the training seasons:
@@ -94,7 +94,8 @@ def run_folds(df: pd.DataFrame, features: list[str], folds=GENERIC_FOLDS,
     its own training seasons, kept apart in `.in_sample` so it can be reported
     beside the held-out figures but never averaged into them.
 
-    `fit` is the model-fitting function, `fit_v1` by default. Any function
+    `fit` is the model-fitting function, `fit_direct` (the shared
+    early-stopping learner) by default. Any function
     returning an object with `.predict(df, action)` works; if it takes an `rv`
     argument it receives the fold's run-value table, and if the fitted object
     has `.components(df)` those columns are attached to the scored rows.

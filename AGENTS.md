@@ -66,7 +66,8 @@ belong in `FINDINGS.md`, not there.
   applies `to_middle_of_plate()` + `clean()`. Also holds the common zone
   (`listed_heights`, `common_zone_bounds`, `add_common_zone`),
   `add_zone_frame()`, `in_rulebook_zone()`, `run_value_table()`,
-  `drop_pitchers_batting()`, and the fetch helpers (`season_bounds`,
+  `pitcher_batters()` / `drop_pitchers_batting()` (a pitcher is a batter who
+  faced more hitters than he had plate appearances), and the fetch helpers (`season_bounds`,
   `game_venues`, `drop_overseas`, `fetch_season`).
 - `src/baselines.py` — baseline models. `fit_v1()` takes a feature list, so v2
   is the same call with `in_nitro` appended rather than a copy. `fit_direct()`
@@ -84,8 +85,8 @@ belong in `FINDINGS.md`, not there.
   rolling-origin folds (`GENERIC_FOLDS`, `PERSONALIZED_FOLDS`) — run-value
   table, both models and the count-only reference all learned per fold — and
   returns only held-out seasons (2023–25); it refuses 2026.
-  `run_folds(fit=...)` takes any fit function returning an object with
-  `.predict(df, action)`.
+  `run_folds(fit=...)` defaults to `fit_direct` and takes any fit function
+  returning an object with `.predict(df, action)`.
   - **Choosing models:** `paired_accuracy(run_a, run_b)` — squared error on
     the same pitches with a game-resampled interval; this decides.
     `accuracy(run)` against the count-only predictor.
@@ -161,8 +162,8 @@ belong in `FINDINGS.md`, not there.
   never touches a score. It depends only on the pitches, so it is fitted once
   and saved (`dashboard/data/league_p_swing.parquet`); `--refit` forces a refit.
 - Key EDA results now in `FINDINGS.md`: ABS band is exactly
-  27%–53.5% of height; run values drift 0.007 runs on a pitch-weighted
-  average and ≤0.021 for the cells covering 95% of pitches (one table per
+  27%–53.5% of height; run values drift 0.006 runs on a pitch-weighted
+  average and ≤0.024 for the cells covering 95% of pitches (one table per
   fold suffices); counterfactual support is thinnest on 3-0 off the plate,
   where the decision is least ambiguous; 43% of batter-location cells hold <10 balls in
   play, so per-hitter surfaces must be smoothed and shrunk, on a two-season
