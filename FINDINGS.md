@@ -85,53 +85,11 @@ and keeps about 70% of what they add to the swing value (k = 0.70; see
 2.19% below a count-only predictor, against 1.98% generic); its score is more
 reliable, less contaminated and more predictive, and tracks plate discipline a
 little less — by design. The two correlate 0.970 across hitter-seasons
-(v6). Both are refitted on every
-development season and saved in `final_models.ipynb` (see "Final models and
-2026").
+(v6). Both are refitted on every development season and saved in
+`final_models.ipynb` (see "Final models and 2026").
 
-**Each version**, held out on the same personalized folds and learner. v1 and
-v2 score the value of the action taken, as designed; v3–v7 score
-`signed_edge`. The model columns compare across every row; the player checks
-compare within a metric.
-
-| version | swing MSE vs count-only | swing calibration slope | take MSE vs count-only | chase\|zs | zs\|chase | split-half | YoY R² | Zone% \|r\| | next-season |
-|---|---|---|---|---|---|---|---|---|---|
-| v1 — location, count | −1.59% | 1.067 | −67.5% | −0.892 | 0.686 | 0.766 | 0.541 | 0.117 | 0.126 |
-| v2 — + binary hull (both models) | −1.61% | 1.057 | −67.4% | −0.804 | 0.553 | 0.798 | 0.544 | 0.061 | 0.122 |
-| v3 — full pitch frame + hot zone | −1.93% | 1.037 | −70.2% | −0.884 | 0.655 | 0.846 | 0.633 | 0.173 | 0.158 |
-| v4 generic | −1.93% | 1.056 | −70.2% | −0.915 | 0.711 | 0.818 | 0.586 | 0.272 | 0.094 |
-| v4 personalized | −2.09% | 0.977 | −70.2% | −0.862 | 0.582 | 0.849 | 0.619 | 0.187 | 0.164 |
-| v5 generic — + in-play events | −1.94% | 1.016 | −70.2% | −0.911 | 0.691 | 0.819 | 0.585 | 0.280 | 0.088 |
-| v5 personalized — + in-play events | −2.12% | 0.957 | −70.2% | −0.864 | 0.572 | 0.846 | 0.612 | 0.202 | 0.152 |
-| v6 personalized — shrunk toward generic | −2.16% | 1.008 | −70.2% | −0.887 | 0.623 | 0.835 | 0.603 | 0.226 | 0.137 |
-| **v7 generic** — + release point | −1.98% | 1.014 | −70.3% | −0.911 | 0.693 | 0.822 | 0.585 | 0.281 | 0.085 |
-| **v7 personalized** — + release point | −2.19% | 1.005 | −70.3% | −0.888 | 0.627 | 0.838 | 0.603 | 0.227 | 0.135 |
-
-- **v1 → v2: not a better model.** The hull improves the swing model by 0.015%
-  of MSE and worsens the take model by 0.37%, since v2 feeds a contact feature
-  to a model of an umpire's call. Its score gains reliability and loses
-  construct validity (zone-swing | chase 0.686 → 0.553).
-- **v1 → v3: better on every model column.** The pitch frame and the hot zone
-  together; the step-by-step accuracy is in "The feature ladder". Under
-  `signed_edge` the score becomes more reliable, less contaminated and more
-  predictive, at a construct cost that comes from the hot zone. v3's row is its
-  selected model as that notebook reports it — recalibrated on early-stopping
-  games, a step later found not to help; as fitted, its player checks differ by
-  at most 0.005.
-- **v3 → v4: a better swing model.** Decomposing the swing, with v3's features,
-  cuts swing MSE 0.111%; contact priors a further 0.054% (the personalized
-  output). The generic output drops hitter features and is about as accurate as
-  v3, with the strongest construct validity of any `signed_edge` row.
-- **v4 → v5: a ball in play as events.** More accurate for the personalized
-  output (−0.033%) and, narrowly, the generic one (−0.017%); both adopt it (see
-  "Valuing a ball in play as events").
-- **v5 → v6: personalization at about 70% strength.** The personalized swing
-  value shrunk toward the generic one is more accurate in every held-out season
-  (−0.038%) and calibrated (see "Shrinking personalization"). The generic output
-  is unchanged.
-- **v6 → v7: release point.** More accurate on swings and takes for both
-  outputs, with the scores almost unchanged (see "Release point and approach
-  angle").
+[`VERSIONS.md`](VERSIONS.md) compares every version from v1 to v7 side by side
+and says what each one changed.
 
 ---
 

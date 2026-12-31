@@ -10,18 +10,22 @@ Scores MLB batters' swing/take decisions from Statcast pitch data, 2021–2026.
 No build, lint, or test suite; `src/` holds the shared library and the analysis
 lives in notebooks.
 
-Two documents should be read before proposing methodology changes:
+Three documents should be read before proposing methodology changes:
 - `FINDINGS.md` — what the data established: results, the metric analysis, the
   2026 ABS regime, and method notes. Every number is reproducible from a
   notebook. **Check here before re-deriving anything**; several conclusions in
   it reversed earlier assumptions and the reasoning is recorded.
+- `VERSIONS.md` — the version history: the v1–v7 comparison table, what each step
+  gained, and what was decided. **It is the only home for these**; add a new
+  version there, and keep `README.md` to the current models and `FINDINGS.md` to
+  the evidence by topic.
 - `mlb_swing_decision_related_work.md` — literature review (Yee–Deshpande,
   EAGLE, SEAGER, SwRV, SOTO, Nestico, Creally, Vock & Vock).
 
 `IMPROVEMENT_PLAN.md` is the working roadmap and is **gitignored on purpose** —
 it is scaffolding, it still describes paths that were abandoned, and a stale
 plan misleads. It may be absent on a fresh clone; that is fine. Durable results
-belong in `FINDINGS.md`, not there.
+belong in `FINDINGS.md` and `VERSIONS.md`, not there.
 
 ## Running
 
@@ -53,16 +57,22 @@ belong in `FINDINGS.md`, not there.
   `home_team` is still an MLB club. `drop_overseas()` in `src/data.py`.
   Any CSV pulled before this filter existed (2023/2024 contain overseas games)
   is stale — re-run `fetch_season()` for those years.
+- **Re-downloading a season can change every result.** Statcast revises past
+  seasons: `delta_run_exp`, the source of every target, changed between the
+  October and 30 December 2026 downloads. All current results use the December
+  one. To add columns, rebuild the cache from the CSVs already on disk
+  (`build_cache(years, overwrite=True)`); after a new download, re-run every
+  model notebook before comparing anything.
 - `notebooks/eda.ipynb` is committed with outputs (~1 MB); it is re-executed
   with `uv run jupyter nbconvert --to notebook --execute --inplace` after edits
   so stored results always match the source. Never leave narrative claiming
   numbers the stored outputs do not show.
 
-## v4 code (current work)
+## The code
 
 - `src/data.py` is the single source of loading/cleaning truth. `build_cache()`
-  trims the raw CSVs to ~45 columns as `data/cache/<year>.parquet` (2.4 GB → 374
-  MB, ~40s → ~0.1s per season); `load_seasons()` is the entry point and applies
+  trims the raw CSVs to 47 columns as `data/cache/<year>.parquet` (2.6 GB → 410
+MB, ~40s → ~0.1s per season); `load_seasons()` is the entry point and applies
   `to_middle_of_plate()` + `clean()`. Also holds the common zone
   (`listed_heights`, `common_zone_bounds`, `add_common_zone`),
   `add_zone_frame()`, `in_rulebook_zone()`, `run_value_table()`,
@@ -97,7 +107,7 @@ belong in `FINDINGS.md`, not there.
     `outcome_diagnostics` for the decomposed classifier,
     `in_play_diagnostics` for the in-play event classifier;
     `paired_accuracy(..., rows='in_play')` scores the in-play branch alone.
-    `recalibrate_last_season` was tried and rejected (over-corrects);
+    `recalibrate_last_season` was tried and rejected (worse held-out MSE);
     `swing_shrink_factor` / `shrink_swing` fit and apply the shrink toward
     the generic model, which worked.
   - **Guardrails:** `harness()` returns one scorecard row (model columns, then
@@ -118,11 +128,11 @@ belong in `FINDINGS.md`, not there.
   (XGBoost files + metadata). The personalized output is `ShrunkModels`: its
   swing value pulled toward the generic one, `q_g + k·(q_p − q_g)` with
   `PERSONALIZED_SHRINK = 0.7028` (introduced in v6, refitted with release point
-  in v7). `contributions(df)` on either output gives each swing result's
-  probability and the runs it adds; the three `runs_*` columns sum to the swing
-  value, shrunk or not. `save_shrink` records that with a saved model, and
+  in v7). `save_shrink` records the shrink with a saved model, and
   `load_output(models_dir, name)` returns either output ready to use — the
-  personalized one already shrunk.
+  personalized one already shrunk. `contributions(df)` on either output gives
+  each swing result's probability and the runs it adds; the three `runs_*`
+  columns sum to the swing value, shrunk or not.
 - `src/decision.py` — the per-pitch scores, swappable: `chosen_value`,
   `signed_edge`, `regret`, `close_weighted`, `correct_decision`.
   `DEFAULT_SCORE = 'signed_edge'` — keeps the run-value magnitude, as every
@@ -151,8 +161,8 @@ belong in `FINDINGS.md`, not there.
   `v7_release_angle.ipynb` (release point and approach angle), and
   `final_models.ipynb` (the outputs refitted on every development season, saved
   to `models/`, and scored on 2026). All do `sys.path.insert(0, '..')`. The
-  model-selection notebooks load 2021–2025 only; `final_models.ipynb` also loads
-  2026, to score it.
+  model-selection notebooks load 2021–2025 only, except v6, whose last section checks the saved
+  final models on 2026; `final_models.ipynb` also loads 2026, to score it.
 - **Keep each experiment in its own notebook.** A notebook re-runs end to end,
   so adding a section to an existing one ties every small decision to
   re-fitting everything before it. v5 exists for that reason.
