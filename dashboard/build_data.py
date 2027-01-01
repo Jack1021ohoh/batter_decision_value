@@ -1,11 +1,15 @@
 """Pre-aggregate the saved 2026 scores into the small tables the dashboard reads.
 
 Reads `models/hitter_scores_2026.parquet` and `models/pitch_values_2026.parquet`
-(written by `notebooks/final_models.ipynb`) and writes `dashboard/data/*.parquet`.
+(written by `notebooks/final_models.ipynb`), plus the season's cached pitches for
+the at-bat page's context (teams, inning, pitcher, unscored pitches) and the two
+seasons before it for each hitter's location surfaces (the what-if mode), and
+writes `dashboard/data/*.parquet`. It ends by scoring every pitch through the
+what-if code and requiring the saved values back.
 Re-run whenever the final models are refitted:
 
-    uv run python dashboard/build_data.py            # ~1 s once the propensity is saved
-    uv run python dashboard/build_data.py --refit    # refit the propensity too (~25 s)
+    uv run python dashboard/build_data.py            # under a minute once the propensity is saved
+    uv run python dashboard/build_data.py --refit    # refit the propensity too (~1 min)
 
 The league swing propensity depends only on the pitches, not on the final
 models, so it is fitted once and saved to `dashboard/data/league_p_swing.parquet`.
@@ -29,8 +33,10 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from src import data as D  # noqa: E402
+from dashboard import what_if as W  # noqa: E402
+from src import data as D, features as F  # noqa: E402
 from src.baselines import SEED, _dmatrix, train_early_stopped  # noqa: E402
+from src.decomposition import load_output  # noqa: E402
 from src.evaluate import BINARY, PITCH_KEY  # noqa: E402
 
 SEASON = 2026
@@ -45,6 +51,30 @@ TOP_N = 10
 #: League swing propensity: what a typical hitter does with this pitch.
 PROPENSITY_FEATURES = ['plate_x_bat', 'plate_z_norm', 'count', 'pitch_type', 'stand', 'p_throws']
 CROSS_FIT = 5
+
+#: Labels for the at-bat page.
+PITCH_NAMES = {
+    'FF': 'Four-seamer', 'SI': 'Sinker', 'FC': 'Cutter', 'SL': 'Slider', 'ST': 'Sweeper', 'SV': 'Slurve',
+    'CU': 'Curveball', 'KC': 'Knuckle curve', 'CS': 'Slow curve', 'CH': 'Changeup', 'FS': 'Splitter',
+    'FO': 'Forkball', 'SC': 'Screwball', 'KN': 'Knuckleball', 'EP': 'Eephus', 'FA': 'Fastball', 'PO': 'Pitchout',
+}
+RESULT_NAMES = {
+    'ball': 'Ball', 'blocked_ball': 'Ball', 'pitchout': 'Ball', 'called_strike': 'Called strike',
+    'foul': 'Foul', 'foul_bunt': 'Foul', 'foul_pitchout': 'Foul', 'swinging_strike': 'Whiff',
+    'swinging_strike_blocked': 'Whiff', 'swinging_pitchout': 'Whiff', 'missed_bunt': 'Whiff',
+    'foul_tip': 'Foul tip', 'bunt_foul_tip': 'Foul tip', 'hit_by_pitch': 'Hit by pitch',
+    'automatic_ball': 'Automatic ball', 'automatic_strike': 'Automatic strike', 'hit_into_play': 'In play',
+}
+EVENT_NAMES = {
+    'field_out': 'out in play', 'force_out': 'force out', 'grounded_into_double_play': 'double play',
+    'double_play': 'double play', 'triple_play': 'triple play', 'fielders_choice': "fielder's choice",
+    'fielders_choice_out': "fielder's choice", 'field_error': 'reached on error', 'home_run': 'home run',
+    'sac_fly': 'sacrifice fly', 'sac_fly_double_play': 'sacrifice fly, double play', 'sac_bunt': 'sacrifice bunt',
+    'sac_bunt_double_play': 'sacrifice bunt, double play', 'strikeout_double_play': 'strikeout, double play',
+    'intent_walk': 'intentional walk', 'hit_by_pitch': 'hit by pitch', 'catcher_interf': 'catcher interference',
+    'truncated_pa': 'not finished',
+}
+BUNTS = {'foul_bunt', 'missed_bunt', 'bunt_foul_tip'}
 PROPENSITY_FILE = OUT / 'league_p_swing.parquet'
 
 
@@ -176,7 +206,7 @@ def top_decisions(p: pd.DataFrame, qualified) -> pd.DataFrame:
     call most hitters get wrong.
     """
     cols = ['batter', 'game_date', 'count', 'pitch_type', 'plate_x_bat', 'plate_z_norm',
-            'in_zone', 'swing', 'outcome', 'league_p_swing']
+            'in_zone', 'swing', 'outcome', 'league_p_swing', 'game_pk', 'at_bat_number', 'pitch_number']
     q = p[p['batter'].isin(qualified)]
     frames = []
     for out in OUTPUTS:
@@ -190,6 +220,75 @@ def top_decisions(p: pd.DataFrame, qualified) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def at_bat_table(p: pd.DataFrame, qualified) -> pd.DataFrame:
+    """Every pitch each qualified hitter saw, scored or not, for the at-bat page.
+
+    Starts from the season's cached pitches rather than the scored ones, so a
+    pitch with nothing to judge still takes its place in the at-bat. `why_not`
+    says why it has no score. Sorted by hitter, so one hitter can be read
+    without loading the rest. A hitter who came in mid at-bat gets only the
+    pitches he saw.
+    """
+    raw = pd.read_parquet(D.CACHE_DIR / f'{SEASON}.parquet')
+    raw = F.add_release_angle(D.add_common_zone(raw[raw['batter'].isin(qualified)]))
+    scores = p[PITCH_KEY + ['league_p_swing', 'p_whiff', 'p_foul', 'p_bip', 'runs_whiff', 'runs_foul', 'runs_bip',
+                            'q_swing_personalized', 'q_take_personalized', 'signed_edge_personalized']]
+    t = raw.merge(scores.rename(columns=lambda c: c.removesuffix('_personalized')),
+                  on=PITCH_KEY, how='left', validate='one_to_one').sort_values(['batter'] + PITCH_KEY)
+    desc, event = t['description'].astype(str), t['events'].astype('object')
+    event = event.where(event.notna() & (event.astype(str) != 'nan'))
+    ending = event.map(lambda e: EVENT_NAMES.get(e, str(e).replace('_', ' ')), na_action='ignore')
+    result = desc.map(RESULT_NAMES).fillna(desc)
+    in_play = desc.eq('hit_into_play') & ending.notna()
+    alone = ending.isna() | event.eq('truncated_pa') | (ending.str.capitalize() == result)
+    result = result.where(alone, result + ', ' + ending.fillna(''))
+    result = result.where(~in_play, ending.str.capitalize())
+
+    scored = t['signed_edge'].notna()
+    auto = desc.isin(D.NON_DECISION)
+    why = np.select([scored, auto, t['plate_x'].isna(), t['release_extension'].isna()],
+                    ['', 'No pitch was thrown, so there was no decision to judge.',
+                     'This pitch was not tracked, so its value cannot be estimated.',
+                     'The release point was not tracked, so its value cannot be estimated.'],
+                    default='This pitch could not be scored.')
+    home = t['inning_topbot'].astype(str).eq('Bot')
+    last_first = t['player_name'].astype(str).str.split(', ', n=1)
+    pa = [t['batter'], t['game_pk'], t['at_bat_number']]
+    out = pd.DataFrame({
+        'batter': t['batter'], 'pitcher': t['pitcher'], 'game_pk': t['game_pk'], 'game_date': t['game_date'],
+        'at_bat_number': t['at_bat_number'], 'pitch_number': t['pitch_number'], 'inning': t['inning'],
+        'opponent': np.where(home, 'vs. ' + t['away_team'].astype(str), 'at ' + t['home_team'].astype(str)),
+        'pitcher_name': last_first.map(lambda n: ' '.join(n[::-1])), 'stand': t['stand'].astype(str),
+        'count': t['balls'].astype(int).astype(str) + '-' + t['strikes'].astype(int).astype(str),
+        'pitch': t['pitch_type'].astype('object').map(PITCH_NAMES).fillna('Unknown pitch'),
+        'mph': t['release_speed'], 'x': t['plate_x'], 'z': t['plate_z'],
+        'zone_top': t['zone_top'], 'zone_bot': t['zone_bot'],
+        'swing': desc.isin(D.SWING_DESCRIPTIONS), 'result': result,
+        'ending': ending.groupby(pa).transform('last').fillna('not finished'),
+        'bunt': desc.isin(BUNTS) | event.isin(['sac_bunt', 'sac_bunt_double_play']),
+        'scored': scored, 'why_not': why,
+        **{c: t[c] for c in ('q_swing', 'q_take', 'signed_edge', 'p_whiff', 'p_foul', 'p_bip',
+                             'runs_whiff', 'runs_foul', 'runs_bip', 'league_p_swing')},
+        **{c: t[c] for c in W.AS_THROWN},          # what the what-if mode keeps as thrown
+    })
+    # Locations keep full precision: a rounded one can land on the next grid node or tree split.
+    small = out.select_dtypes('float').columns.difference(['x', 'z', 'zone_top', 'zone_bot'])
+    out[small] = out[small].astype('float32')
+    return out.reset_index(drop=True)
+
+
+def surface_table(qualified) -> pd.DataFrame:
+    """Each qualified hitter's hot zone and contact tendencies by location, as the models saw them."""
+    history = D.drop_pitchers_batting(D.load_seasons(range(SEASON - F.PRIOR_WINDOW, SEASON)))
+    return W.hitter_surfaces(D.add_zone_frame(history.dropna(subset=['plate_x_mid', 'plate_z_mid'])), qualified)
+
+
+def arsenal_table() -> pd.DataFrame:
+    """Every pitcher's typical pitches this season, for the what-if mode's pitch type menu."""
+    t = W.arsenals(F.add_release_angle(pd.read_parquet(D.CACHE_DIR / f'{SEASON}.parquet')))
+    return t.assign(pitch=t['pitch_type'].map(PITCH_NAMES))
+
+
 def main(refit: bool = False) -> None:
     hitters, p = load()
     OUT.mkdir(exist_ok=True)
@@ -200,7 +299,13 @@ def main(refit: bool = False) -> None:
         'counts': count_table(p),
         'dates': date_table(p),
         'top_decisions': top_decisions(p, hitters['batter']),
+        'at_bats': at_bat_table(p, hitters['batter']),
+        'surfaces': surface_table(hitters['batter']),
+        'arsenals': arsenal_table(),
     }
+    gap = W.check(tables['at_bats'], tables['surfaces'], load_output(MODEL_DIR, 'personalized'))
+    assert gap < 1e-5, f'the what-if mode does not reproduce the saved values (off by up to {gap:.2g} runs)'
+    print(f'what-if check: unmoved pitches match their saved values to within {gap:.1g}')
     # League averages per pitch, for reference lines.
     tables['league'] = pd.DataFrame([{f'value_{o}': p[f'signed_edge_{o}'].mean() for o in OUTPUTS}
                                      | {'season': SEASON, 'pitches': len(p)}])

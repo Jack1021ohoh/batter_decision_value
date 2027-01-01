@@ -58,6 +58,10 @@ IN_PLAY_CLASSIFIER = {'objective': 'multi:softprob', 'num_class': len(IN_PLAY_EV
                       'eval_metric': 'mlogloss'}
 
 
+#: The run-value pieces of `Q_swing`, as `contributions()` returns them.
+RUN_PIECES = ['runs_whiff', 'runs_foul', 'runs_bip']
+
+
 def swing_class(outcome: pd.Series) -> np.ndarray:
     """0 = whiff (incl. foul tips), 1 = foul, 2 = ball in play; -1 if not a swing outcome."""
     out = np.full(len(outcome), -1)
@@ -110,15 +114,25 @@ class DecomposedModels:
     def predict(self, df: pd.DataFrame, action: str) -> np.ndarray:
         if action == 'take':
             return self.take.predict(_dmatrix(df, self.take_features))
+        return self.contributions(df)[RUN_PIECES].to_numpy().sum(axis=1)
+
+    def contributions(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Each swing result's probability (`p_*`) and the runs it adds (`runs_*`).
+
+        The three `runs_*` columns sum to `predict(df, 'swing')`.
+        """
         c = self.components(df)
         count = df['count'].astype(str)
-        return (c['p_whiff'].to_numpy() * count.map(self.re_whiff).to_numpy()
-                + c['p_foul'].to_numpy() * count.map(self.re_foul).to_numpy()
-                + c['p_bip'].to_numpy() * c['bip_value'].to_numpy())
+        out = c[['p_whiff', 'p_foul', 'p_bip']].astype(float)
+        out['runs_whiff'] = out['p_whiff'] * count.map(self.re_whiff).astype(float)
+        out['runs_foul'] = out['p_foul'] * count.map(self.re_foul).astype(float)
+        out['runs_bip'] = out['p_bip'] * c['bip_value']
+        return out
 
 
 def fit_decomposed(train: pd.DataFrame, features: list[str], rv: pd.Series,
-                   target: str = 'target', in_play: str = 'regression', **_) -> DecomposedModels:
+                   target: str = 'target', in_play: str = 'regression',
+                   take_features: list[str] | None = None, **_) -> DecomposedModels:
     """Fit the decomposed twin on one fold's training rows.
 
     `features` is the same list the direct twin gets. The take model sees the
@@ -139,13 +153,19 @@ def fit_decomposed(train: pd.DataFrame, features: list[str], rv: pd.Series,
     The take model and the whiff / foul / in-play classifier are fitted
     identically either way, so two fits that differ only in `in_play` differ
     only in the value of a ball in play.
+
+    `take_features` overrides the take model's list, to give a pitch feature to
+    the swing side alone. Hitter features are refused there.
     """
     if in_play not in ('regression', 'classifier'):
         raise ValueError(f"in_play must be 'regression' or 'classifier', not {in_play!r}")
     features = list(features)
     unknown = [f for f in features if f in SWING_ONLY_FEATURES - CONTACT_PRIORS - DAMAGE_PRIORS]
     assert not unknown, f'no routing rule for {unknown}'
-    take_features = [f for f in features if f not in SWING_ONLY_FEATURES]
+    if take_features is None:
+        take_features = [f for f in features if f not in SWING_ONLY_FEATURES]
+    take_features = list(take_features)
+    assert not SWING_ONLY_FEATURES & set(take_features), 'hitter features do not belong in the take model'
     outcome_features = [f for f in features if f not in DAMAGE_PRIORS]
     value_features = [f for f in features if f not in CONTACT_PRIORS]
 
@@ -236,9 +256,10 @@ def load_models(path) -> DecomposedModels:
 
 #: Share of what personalization adds to the swing value that is kept:
 #: q_swing = q_generic + k * (q_personalized - q_generic). Fitted on held-out
-#: 2023-25 swings in `v6_shrink.ipynb` (per-season values 0.66-0.73); k = 1
+#: 2023-25 swings, with the release-point features, in `v7_release_angle.ipynb`
+#: (per-season values 0.66-0.75; `v6_shrink.ipynb` introduced it). k = 1
 #: over-spread the personalized swing values by about 5%.
-PERSONALIZED_SHRINK = 0.6846
+PERSONALIZED_SHRINK = 0.7028
 
 
 @dataclass
@@ -264,6 +285,11 @@ class ShrunkModels:
     def components(self, df: pd.DataFrame) -> pd.DataFrame:
         """The personalized model's own pieces (before shrinking)."""
         return self.personalized.components(df)
+
+    def contributions(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Both models' pieces blended with the same `k`, so they sum to the shrunk swing value."""
+        g, p = self.generic.contributions(df), self.personalized.contributions(df)
+        return g + self.k * (p - g)
 
 
 def save_shrink(path, k: float = PERSONALIZED_SHRINK, generic: str = 'generic') -> Path:
