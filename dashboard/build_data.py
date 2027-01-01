@@ -2,11 +2,13 @@
 
 Reads `models/hitter_scores_2026.parquet` and `models/pitch_values_2026.parquet`
 (written by `notebooks/final_models.ipynb`), plus the season's cached pitches for
-the at-bat page's context (teams, inning, pitcher, unscored pitches), and writes
-`dashboard/data/*.parquet`.
+the at-bat page's context (teams, inning, pitcher, unscored pitches) and the two
+seasons before it for each hitter's location surfaces (the what-if mode), and
+writes `dashboard/data/*.parquet`. It ends by scoring every pitch through the
+what-if code and requiring the saved values back.
 Re-run whenever the final models are refitted:
 
-    uv run python dashboard/build_data.py            # a few seconds once the propensity is saved
+    uv run python dashboard/build_data.py            # under a minute once the propensity is saved
     uv run python dashboard/build_data.py --refit    # refit the propensity too (~1 min)
 
 The league swing propensity depends only on the pitches, not on the final
@@ -31,8 +33,10 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from src import data as D  # noqa: E402
+from dashboard import what_if as W  # noqa: E402
+from src import data as D, features as F  # noqa: E402
 from src.baselines import SEED, _dmatrix, train_early_stopped  # noqa: E402
+from src.decomposition import load_output  # noqa: E402
 from src.evaluate import BINARY, PITCH_KEY  # noqa: E402
 
 SEASON = 2026
@@ -226,7 +230,7 @@ def at_bat_table(p: pd.DataFrame, qualified) -> pd.DataFrame:
     pitches he saw.
     """
     raw = pd.read_parquet(D.CACHE_DIR / f'{SEASON}.parquet')
-    raw = D.add_common_zone(raw[raw['batter'].isin(qualified)])
+    raw = F.add_release_angle(D.add_common_zone(raw[raw['batter'].isin(qualified)]))
     scores = p[PITCH_KEY + ['league_p_swing', 'p_whiff', 'p_foul', 'p_bip', 'runs_whiff', 'runs_foul', 'runs_bip',
                             'q_swing_personalized', 'q_take_personalized', 'signed_edge_personalized']]
     t = raw.merge(scores.rename(columns=lambda c: c.removesuffix('_personalized')),
@@ -251,7 +255,7 @@ def at_bat_table(p: pd.DataFrame, qualified) -> pd.DataFrame:
     last_first = t['player_name'].astype(str).str.split(', ', n=1)
     pa = [t['batter'], t['game_pk'], t['at_bat_number']]
     out = pd.DataFrame({
-        'batter': t['batter'], 'game_pk': t['game_pk'], 'game_date': t['game_date'],
+        'batter': t['batter'], 'pitcher': t['pitcher'], 'game_pk': t['game_pk'], 'game_date': t['game_date'],
         'at_bat_number': t['at_bat_number'], 'pitch_number': t['pitch_number'], 'inning': t['inning'],
         'opponent': np.where(home, 'vs. ' + t['away_team'].astype(str), 'at ' + t['home_team'].astype(str)),
         'pitcher_name': last_first.map(lambda n: ' '.join(n[::-1])), 'stand': t['stand'].astype(str),
@@ -265,10 +269,24 @@ def at_bat_table(p: pd.DataFrame, qualified) -> pd.DataFrame:
         'scored': scored, 'why_not': why,
         **{c: t[c] for c in ('q_swing', 'q_take', 'signed_edge', 'p_whiff', 'p_foul', 'p_bip',
                              'runs_whiff', 'runs_foul', 'runs_bip', 'league_p_swing')},
+        **{c: t[c] for c in W.AS_THROWN},          # what the what-if mode keeps as thrown
     })
-    small = out.select_dtypes('float').columns
+    # Locations keep full precision: a rounded one can land on the next grid node or tree split.
+    small = out.select_dtypes('float').columns.difference(['x', 'z', 'zone_top', 'zone_bot'])
     out[small] = out[small].astype('float32')
     return out.reset_index(drop=True)
+
+
+def surface_table(qualified) -> pd.DataFrame:
+    """Each qualified hitter's hot zone and contact tendencies by location, as the models saw them."""
+    history = D.drop_pitchers_batting(D.load_seasons(range(SEASON - F.PRIOR_WINDOW, SEASON)))
+    return W.hitter_surfaces(D.add_zone_frame(history.dropna(subset=['plate_x_mid', 'plate_z_mid'])), qualified)
+
+
+def arsenal_table() -> pd.DataFrame:
+    """Every pitcher's typical pitches this season, for the what-if mode's pitch type menu."""
+    t = W.arsenals(F.add_release_angle(pd.read_parquet(D.CACHE_DIR / f'{SEASON}.parquet')))
+    return t.assign(pitch=t['pitch_type'].map(PITCH_NAMES))
 
 
 def main(refit: bool = False) -> None:
@@ -282,7 +300,12 @@ def main(refit: bool = False) -> None:
         'dates': date_table(p),
         'top_decisions': top_decisions(p, hitters['batter']),
         'at_bats': at_bat_table(p, hitters['batter']),
+        'surfaces': surface_table(hitters['batter']),
+        'arsenals': arsenal_table(),
     }
+    gap = W.check(tables['at_bats'], tables['surfaces'], load_output(MODEL_DIR, 'personalized'))
+    assert gap < 1e-5, f'the what-if mode does not reproduce the saved values (off by up to {gap:.2g} runs)'
+    print(f'what-if check: unmoved pitches match their saved values to within {gap:.1g}')
     # League averages per pitch, for reference lines.
     tables['league'] = pd.DataFrame([{f'value_{o}': p[f'signed_edge_{o}'].mean() for o in OUTPUTS}
                                      | {'season': SEASON, 'pitches': len(p)}])

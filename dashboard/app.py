@@ -6,11 +6,13 @@
 
 Reads the tables in dashboard/data/ (built from models/). Values are
 `signed_edge`, the run value of the action a hitter chose minus the
-alternative, shown per 100 pitches.
+alternative, shown per 100 pitches. Only the At-bat page's what-if mode runs the
+saved models (`what_if.py`).
 """
 
 from __future__ import annotations
 
+import sys
 from functools import partial
 from pathlib import Path
 
@@ -20,7 +22,12 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-DATA = Path(__file__).resolve().parent / 'data'
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from dashboard import what_if as W  # noqa: E402
+from src.decomposition import load_output  # noqa: E402
+
+DATA, MODELS = ROOT / 'dashboard' / 'data', ROOT / 'models'
 SEASON = 2026
 # The personalized output only: the most accurate model, and the one this app is about.
 # The generic output (a typical hitter) answers a different question; see the About page.
@@ -36,25 +43,39 @@ FONT = 16             # chart text, px; the page's base size is in .streamlit/co
 PCT_COLORS = [[0, '#3661ad'], [0.5, '#c8c8c8'], [1, '#d82129']]
 WORSE, BETTER = PCT_COLORS[0][1], PCT_COLORS[2][1]
 INK, MUTED, FADED = '#262730', '#8a8d93', '#b9bbc0'
+# What-if map: which choice is better, in hues the page does not use for good and bad.
+TAKE_COLOR, SWING_COLOR = '#7b6bb5', '#e08214'
+CHOICE_COLORS = [[0, TAKE_COLOR], [0.5, '#f4f4f4'], [1, SWING_COLOR]]
+MAP_LIMIT = 0.15      # runs at which the map's colour is full
 
 st.set_page_config(page_title='Batter Decision Value', layout='wide')
 
 
 @st.cache_data
 def load() -> dict[str, pd.DataFrame]:
-    missing = [n for n in ('hitters', 'location', 'counts', 'dates', 'top_decisions', 'league', 'at_bats')
+    missing = [n for n in ('hitters', 'location', 'counts', 'dates', 'top_decisions', 'league', 'at_bats', 'surfaces', 'arsenals')
                if not (DATA / f'{n}.parquet').exists()]
     if missing:
         st.error(f'Missing {missing} in {DATA}. Run `uv run python dashboard/build_data.py` first.')
         st.stop()
     return {n: pd.read_parquet(DATA / f'{n}.parquet')
-            for n in ('hitters', 'location', 'counts', 'dates', 'top_decisions', 'league')}
+            for n in ('hitters', 'location', 'counts', 'dates', 'top_decisions', 'league', 'arsenals')}
 
 
 @st.cache_data(max_entries=50)
 def hitter_pitches(b: int, version: float) -> pd.DataFrame:
     """One hitter's at-bats; `version` is the file's timestamp, so a rebuild is picked up."""
     return pd.read_parquet(DATA / 'at_bats.parquet', filters=[('batter', '==', b)])
+
+
+@st.cache_data(max_entries=50)
+def hitter_surface(b: int, version: float) -> pd.DataFrame:
+    return pd.read_parquet(DATA / 'surfaces.parquet', filters=[('batter', '==', b)]).sort_values('node')
+
+
+@st.cache_resource(max_entries=1)
+def saved_models(version: float):
+    return load_output(MODELS, OUT)
 
 
 T = load()
@@ -120,6 +141,19 @@ def pick_pitch(chart: str, target: str) -> None:
     points = st.session_state[chart].selection.points
     if points:
         st.session_state[target] = int(points[0]['customdata'][0])
+
+
+def move_pitch(chart: str, target: str) -> None:
+    """Click on the what-if map: put the pitch there."""
+    points = st.session_state[chart].selection.points
+    if points:
+        st.session_state[target] = (float(points[0]['x']), float(points[0]['y']))
+
+
+def reset_pitch(spot: str, real: dict[str, str]) -> None:
+    """Back to the original pitch: its own spot, and its value in each menu of `real`."""
+    st.session_state.pop(spot, None)
+    st.session_state.update(real)
 
 
 def pick_row(table: str, target: str, numbers: list[int]) -> None:
@@ -257,20 +291,29 @@ def ordinal(n: int) -> str:
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 
 
-def zone_chart(pa: pd.DataFrame, chosen: int) -> go.Figure:
-    """The at-bat's pitches from the catcher's view; each one can be clicked."""
-    top, bot = pa['zone_top'].iloc[0], pa['zone_bot'].iloc[0]
+def zone_frame(fig: go.Figure, pa: pd.DataFrame, layer: str = 'below', ink: str = MUTED) -> go.Figure:
+    """The catcher's view: his strike zone, the plate and the batter's side, with room for every pitch."""
     d = pa.dropna(subset=['x', 'z'])
     reach = max(2.3, d['x'].abs().max() + 0.3) if len(d) else 2.3
     low, high = (min(0, d['z'].min() - 0.3), max(4.5, d['z'].max() + 0.3)) if len(d) else (0, 4.5)
     w = PLATE_HALF_WIDTH
-    fig = go.Figure()
-    fig.add_shape(type='rect', x0=-w, x1=w, y0=bot, y1=top, line=dict(color=INK, width=2), layer='below')
-    fig.add_shape(type='path', path=f'M {-w} 0.32 L {w} 0.32 L {w} 0.2 L 0 0.06 L {-w} 0.2 Z', layer='below',
+    fig.add_shape(type='rect', x0=-w, x1=w, y0=pa['zone_bot'].iloc[0], y1=pa['zone_top'].iloc[0],
+                  line=dict(color=INK, width=2), layer=layer)
+    fig.add_shape(type='path', path=f'M {-w} 0.32 L {w} 0.32 L {w} 0.2 L 0 0.06 L {-w} 0.2 Z', layer=layer,
                   line=dict(color=MUTED, width=1.5), fillcolor='#f3f3f3')
     side = -1 if pa['stand'].iloc[0] == 'R' else 1          # catcher's view: a righty stands on the left
     fig.add_annotation(x=side * 1.95, y=2.4, text='batter<br>stands<br>here', showarrow=False,
-                       font=dict(size=FONT - 2, color=MUTED))
+                       font=dict(size=FONT - 2, color=ink), bgcolor='rgba(255,255,255,0.75)')
+    fig.update_xaxes(range=[-reach, reach], visible=False, fixedrange=True)
+    fig.update_yaxes(range=[low, high], visible=False, fixedrange=True, scaleanchor='x')
+    fig.update_layout(height=500, margin=dict(l=0, r=0, t=0, b=0), dragmode=False)
+    return fig
+
+
+def zone_chart(pa: pd.DataFrame, chosen: int) -> go.Figure:
+    """The at-bat's pitches from the catcher's view; each one can be clicked."""
+    d = pa.dropna(subset=['x', 'z'])
+    fig = zone_frame(go.Figure(), pa)
     for r in sorted(d.itertuples(), key=lambda r: r.pitch_number == chosen):      # the chosen one on top
         now = r.pitch_number == chosen
         ink = INK if now else FADED
@@ -283,10 +326,41 @@ def zone_chart(pa: pd.DataFrame, chosen: int) -> go.Figure:
             marker=dict(size=36 if now else 28, color=ink if r.swing else 'white', line=dict(color=ink, width=2.5)),
             hovertemplate=f"Pitch {r.pitch_number}, {r.count}<br>{r.pitch}{speed}<br>"
                           f"{'Swing' if r.swing else 'Take'}: {r.result}<br>{value}<extra></extra>"))
-    fig.update_xaxes(range=[-reach, reach], visible=False, fixedrange=True)
-    fig.update_yaxes(range=[low, high], visible=False, fixedrange=True, scaleanchor='x')
-    fig.update_layout(height=500, margin=dict(l=0, r=0, t=0, b=0), dragmode=False, hoverdistance=5)
-    return fig
+    return fig.update_layout(hoverdistance=5)
+
+
+def better_choice(edge: float) -> str:
+    return 'Too close to call' if abs(edge) < 5e-4 else 'Swing' if edge > 0 else 'Take'
+
+
+def what_if_chart(r: pd.Series, spot: tuple[float, float], values: pd.DataFrame) -> go.Figure:
+    """Which choice is better at every location, with the pitch on top; any spot can be clicked."""
+    edge = values['edge'].to_numpy()
+    fig = go.Figure(go.Heatmap(
+        x=W.MAP_X, y=W.MAP_Z, z=edge.reshape(len(W.MAP_Z), len(W.MAP_X)), zmin=-MAP_LIMIT, zmax=MAP_LIMIT,
+        colorscale=CHOICE_COLORS, hoverinfo='skip',
+        colorbar=dict(orientation='h', y=-0.02, yanchor='top', len=0.9, thickness=12, tickfont=dict(size=FONT - 2, color=INK),
+                      tickvals=[-0.75 * MAP_LIMIT, 0, 0.75 * MAP_LIMIT], ticks='', ticktext=['Taking is better', 'even', 'Swinging is better'])))
+    # Heatmap cells cannot be clicked in Streamlit, so an invisible marker on each one takes the click.
+    x, z = W.map_spots()
+    hover = [f'<b>{better_choice(e)}</b>' + (f' by {abs(e):.3f} runs' if abs(e) >= 5e-4 else '')
+             + f'<br>Swinging {runs(s)}, taking {runs(t)}<br>Click to move the pitch here'
+             for e, s, t in zip(edge, values['q_swing'], values['q_take'])]
+    fig.add_trace(go.Scatter(
+        x=x, y=z, mode='markers', showlegend=False, text=hover,
+        marker=dict(symbol='square', size=11, color=INK, opacity=0), hovertemplate='%{text}<extra></extra>',
+        selected=dict(marker=dict(opacity=0)), unselected=dict(marker=dict(opacity=0))))
+    moved = spot != (r['x'], r['z'])
+    marks = [(r['x'], r['z'], 'Where it was thrown', moved)] + ([(*spot, 'Where you put it', False)] if moved else [])
+    for px, pz, label, hollow in marks:
+        fig.add_trace(go.Scatter(
+            x=[px], y=[pz], mode='markers+text', text=[str(r['pitch_number'])], showlegend=False, hoverinfo='skip',
+            name=label, textfont=dict(size=FONT, color=INK if hollow else 'white'),
+            selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+            marker=dict(size=30 if hollow else 34, color='white' if hollow else INK,
+                        line=dict(color=INK if hollow else 'white', width=2))))
+    zone_frame(fig, r.to_frame().T.infer_objects(), layer='above', ink=INK)
+    return fig.update_layout(height=540, margin=dict(b=45), hoverdistance=8)
 
 
 def swing_value_chart(r: pd.Series, limit: float) -> go.Figure:
@@ -339,6 +413,104 @@ def pitch_details(r: pd.Series, limit: float) -> None:
     st.caption('How likely each result is, and the runs it adds. The three add up to the value of swinging, apart from rounding.')
 
 
+def what_if_details(r: pd.Series, now: pd.Series, typical: pd.Series | None, moved: bool) -> None:
+    """The changed pitch's values, then one table against the original.
+
+    `typical` is the pitcher's other pitch, if one is chosen.
+    """
+    name = r['pitch'] if typical is None else typical['pitch']
+    st.subheader(f"What if: {now['count']} · {name}, {now['release_speed']:.0f} mph")
+    if not moved:
+        st.caption('This is the original pitch. Click a spot on the map, or change the count or pitch type.')
+    c1, c2, c3 = st.columns(3)
+    close = abs(now['edge']) < 5e-4
+    c1.metric('Better choice', 'Even' if close else better_choice(now['edge']),
+              None if close else f"by {abs(now['edge']):.3f} runs", delta_color='off', delta_arrow='off')
+    c2.metric('Value of swinging', runs(now['q_swing']))
+    c3.metric('Value of taking', runs(now['q_take']))
+    st.markdown('**Where the value of swinging comes from**')
+    limit = 1.1 * now[['runs_whiff', 'runs_foul', 'runs_bip', 'q_swing']].abs().max()
+    st.plotly_chart(swing_value_chart(now, limit), width='stretch', config={'displayModeBar': False})
+    if moved:
+        st.markdown('**Compared with the original pitch**')
+        was = r.to_dict() | {'edge': r['q_swing'] - r['q_take']}
+        by = lambda e: better_choice(e) + (f' by {abs(e):.3f}' if abs(e) >= 5e-4 else '')
+        rows = {'Better choice (runs)': lambda v: by(v['edge']),
+                'Value of swinging': lambda v: runs(v['q_swing']), 'Value of taking': lambda v: runs(v['q_take']),
+                'Chance of a whiff': lambda v: f"{v['p_whiff']:.0%}", 'Chance of a foul': lambda v: f"{v['p_foul']:.0%}",
+                'Chance of a ball in play': lambda v: f"{v['p_bip']:.0%}"}
+        st.table(pd.DataFrame({
+            f"Original: {r['count']}, {r['pitch'].lower()}, {r['release_speed']:.0f} mph": [f(was) for f in rows.values()],
+            f"What if: {now['count']}, {name.lower()}, {now['release_speed']:.0f} mph": [f(now) for f in rows.values()],
+        }, index=list(rows)))
+    source = ''
+    if typical is not None:
+        side = 'left' if r['stand'] == 'L' else 'right'
+        source = (f"This is {r['pitcher_name']}'s typical {name.lower()} to {side}-handed hitters, from "
+                  f"{typical['thrown']:,} pitches in {SEASON}. ")
+    st.caption(f'{source}All values are model estimates for this hitter, less certain for pitches rarely seen in this '
+               'count. Each pitch is valued on its own, without the ones before it.')
+
+
+def what_if_view(b: int, r: pd.Series, target: str, left, right) -> None:
+    """Move the chosen pitch or change its count or type, and score it live."""
+    spot_key, count_key, type_key = f'spot_{target}', f'count_{target}', f'type_{target}'
+    thrown = {count_key: r['count'], type_key: r['pitch_type']}
+    if count_key not in st.session_state:               # opened fresh: start from the original pitch
+        reset_pitch(spot_key, thrown)
+    real = (r['x'], r['z'])
+    a = T['arsenals']
+    others = a[(a['pitcher'] == r['pitcher']) & (a['p_throws'] == r['p_throws']) & (a['stand'] == r['stand'])
+               & (a['pitch_type'] != r['pitch_type'])].sort_values('thrown', ascending=False).set_index('pitch_type', drop=False)
+    with left:
+        st.markdown('**Click anywhere to move the pitch there**')
+        c1, c2, c3 = st.columns([5, 9, 5], vertical_alignment='bottom')
+        count = c1.selectbox('Count', W.COUNTS, key=count_key)
+        kind = c2.selectbox('Pitch type', [r['pitch_type'], *others.index], key=type_key,
+                            format_func=lambda k: r['pitch'] if k == r['pitch_type'] else others.at[k, 'pitch'],
+                            help=f"{r['pitcher_name']}'s other pitches to hitters on this side of the plate, "
+                                 f'if thrown at least {W.MIN_THROWN} times in {SEASON}')
+        typical = None if kind == r['pitch_type'] else others.loc[kind]
+        spot = st.session_state.get(spot_key, real)
+        moved = spot != real or count != r['count'] or typical is not None
+        c3.button('Reset', on_click=reset_pitch, args=(spot_key, thrown), disabled=not moved, width='stretch',
+                  help='Back to the original pitch')
+
+        x, z = W.map_spots()
+        now = r if typical is None else W.as_type(r, typical)
+        pitches = pd.concat([W.moved(r, *real, r['count']), W.moved(now, *spot, count), W.moved(now, x, z, count)],
+                            ignore_index=True)
+        values = W.score(pitches, hitter_surface(b, (DATA / 'surfaces.parquet').stat().st_mtime),
+                         saved_models((MODELS / OUT / 'meta.json').stat().st_mtime))
+        if abs(values['edge'][0] - (r['q_swing'] - r['q_take'])) > 1e-4:
+            st.warning('The saved models have changed since this page\'s data was built. '
+                       'Run `uv run python dashboard/build_data.py` again.')
+        chart = f'map_{target}_{spot}_{count}_{kind}'
+        st.plotly_chart(what_if_chart(r, spot, values.iloc[2:]), width='stretch', config={'displayModeBar': False},
+                        key=chart, on_select=partial(move_pitch, chart, spot_key), selection_mode='points')
+        st.caption("Catcher's view, with his own strike zone. The color shows the better choice for him "
+                   f'at each spot, for this pitch at {count}; full color means {MAP_LIMIT} runs or more.'
+                   + (' White circle = where the original pitch was.' if spot != real else ''))
+    with right:
+        what_if_details(r, pd.concat([values.iloc[1], pitches.loc[1, ['x', 'z', 'count', 'release_speed']]]), typical, moved)
+
+
+def at_bat_view(pa: pd.DataFrame, chosen: int, target: str, left, right) -> None:
+    """The at-bat as it happened: its pitches, and the chosen one's values."""
+    with left:
+        # A new key for each pitch clears the last click, so any pitch can be clicked again.
+        chart = f'zone_{target}_{chosen}'
+        st.markdown('**Click a pitch to see its details**')
+        st.plotly_chart(zone_chart(pa, chosen), width='stretch', config={'displayModeBar': False}, key=chart,
+                        on_select=partial(pick_pitch, chart, target), selection_mode='points')
+        st.caption("Catcher's view, with his own strike zone. Filled = swing, hollow = take. Dark = the pitch shown. "
+                   'The maps on the Hitter page are flipped so inside is always on the right.')
+    with right:
+        scored = pa[pa['scored']]
+        pieces = scored[['runs_whiff', 'runs_foul', 'runs_bip', 'q_swing']].abs().to_numpy()
+        pitch_details(pa[pa['pitch_number'] == chosen].iloc[0], 1.1 * pieces.max() if len(pieces) else 0.1)
+
+
 def at_bat_page(b: int, games_col, pa_col) -> None:
     d = hitter_pitches(b, (DATA / 'at_bats.parquet').stat().st_mtime)
     games = d.drop_duplicates('game_pk').sort_values(['game_date', 'game_pk'], ascending=False)
@@ -358,22 +530,21 @@ def at_bat_page(b: int, games_col, pa_col) -> None:
     numbers = pa['pitch_number'].astype(int).tolist()
     target = f'pitch_{b}_{game}_{number}'
     st.session_state.setdefault(target, numbers[0])
-    chosen = st.segmented_control('Pitch', numbers, key=target, required=True)
+    c1, c2 = st.columns([3, 1], vertical_alignment='bottom')
+    chosen = c1.segmented_control('Pitch', numbers, key=target, required=True)
+    r = pa[pa['pitch_number'] == chosen].iloc[0]
+    what_if = c2.toggle('What if?', key='what_if', disabled=not (MODELS / OUT / 'meta.json').exists(),
+                        help='Move this pitch or change its count or type, and see what swinging and taking would be worth')
     left, right = st.columns([5, 6], gap='large')
-    with left:
-        # A new key for each pitch clears the last click, so any pitch can be clicked again.
-        chart = f'zone_{target}_{chosen}'
-        st.markdown('**Click a pitch to see its details**')
-        st.plotly_chart(zone_chart(pa, chosen), width='stretch', config={'displayModeBar': False}, key=chart,
-                        on_select=partial(pick_pitch, chart, target), selection_mode='points')
-        st.caption("Catcher's view, with his own strike zone. Filled = swing, hollow = take. Dark = the pitch shown. "
-                   'The maps on the Hitter page are flipped so inside is always on the right.')
     scored = pa[pa['scored']]
-    with right:
-        pieces = scored[['runs_whiff', 'runs_foul', 'runs_bip', 'q_swing']].abs().to_numpy()
-        pitch_details(pa[pa['pitch_number'] == chosen].iloc[0], 1.1 * pieces.max() if len(pieces) else 0.1)
+    if what_if and r['scored']:
+        what_if_view(b, r, f'{target}_{chosen}', left, right)
+    else:
+        at_bat_view(pa, chosen, target, left, right)
 
     st.divider()
+    if what_if:
+        st.caption('Below is the at-bat as it happened.')
     if len(scored):
         st.markdown(f"**At-bat total: {runs(scored['signed_edge'].sum())} runs** over {len(scored)} "
                     f"decision{'s' if len(scored) != 1 else ''}")
@@ -527,6 +698,12 @@ hitter is not punished for swings that suit him. This was the most accurate
 model on held-out seasons. The project also has a generic version, which asks
 whether a decision was good for a typical hitter; it answers a different
 question and is not shown here.
+
+**What if?** On the At-bat page, the "What if?" switch lets you move a real
+pitch or change its count or type and see what swinging and taking would be
+worth. The same models score the changed pitch. Its speed, movement and release
+point stay as thrown, unless you pick another type: then they become that
+pitcher's typical ones for it. It never affects a hitter's score.
 
 **Caveats.**
 - {SEASON} is the first season under the automated ball-strike system. The

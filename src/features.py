@@ -224,6 +224,17 @@ _GX, _GZ = np.meshgrid(GRID_X, GRID_Z, indexing='ij')
 GRID_NODES = np.column_stack([_GX.ravel(), _GZ.ravel()])
 
 
+def grid_node(x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """Index into `GRID_NODES` of the node nearest each location (batter frame).
+
+    Nearest, not the one to the left: rounding rather than searchsorted avoids a
+    systematic half-cell bias in the looked-up value.
+    """
+    ix = np.clip(np.rint((x - GRID_X[0]) / 0.10).astype(int), 0, len(GRID_X) - 1)
+    iz = np.clip(np.rint((z - GRID_Z[0]) / 0.10).astype(int), 0, len(GRID_Z) - 1)
+    return ix * len(GRID_Z) + iz
+
+
 def _shrunk_on_grid(pts: np.ndarray, vals: np.ndarray, league: np.ndarray,
                     bandwidth: float, shrinkage: float) -> np.ndarray:
     """Kernel-smoothed, shrunk surface at every grid node: (nodes, value columns)."""
@@ -264,11 +275,7 @@ def add_surface(df: pd.DataFrame, surface: tuple[dict, np.ndarray], cols: list[s
     query = df[['plate_x_bat', 'plate_z_norm']].to_numpy()
     tracked = ~np.isnan(query).any(axis=1)
 
-    # Nearest grid node, not the one to the left: rounding rather than
-    # searchsorted avoids a systematic half-cell bias in the looked-up value.
-    ix = np.clip(np.rint((query[:, 0] - GRID_X[0]) / 0.10).astype(int), 0, len(GRID_X) - 1)
-    iz = np.clip(np.rint((query[:, 1] - GRID_Z[0]) / 0.10).astype(int), 0, len(GRID_Z) - 1)
-    flat = ix * len(GRID_Z) + iz
+    flat = grid_node(query[:, 0], query[:, 1])
 
     # Index rows by batter once. Scanning `batters == batter` inside the loop
     # costs one full pass per hitter -- with ~650 hitters over 3.5M rows that

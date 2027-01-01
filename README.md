@@ -162,18 +162,20 @@ and takes), by count and through the season, and his best and costliest
 decisions (ranked against what a typical hitter does with the same pitch, so
 obvious takes don't crowd the list); any at-bat pitch by pitch — click a pitch
 to see what swinging and taking were worth, and how a whiff, a foul and a ball
-in play add up to it; two hitters side by side; and a page explaining the
+in play add up to it, or turn on "What if?" to move the pitch or change its
+count or type and score it again; two hitters side by side; and a page explaining the
 method.
 
 ```bash
 uv sync --group dashboard
-uv run python dashboard/build_data.py     # after final_models.ipynb; about a minute the first time, seconds after
+uv run python dashboard/build_data.py     # after final_models.ipynb; about a minute; longer the first time
 uv run streamlit run dashboard/app.py
 ```
 
-`build_data.py` aggregates `models/*_2026.parquet` into the tables the app reads
-(with the season's cached pitches for the at-bat page) (`dashboard/data/`,
-gitignored); re-run it whenever the final models are refitted. Launch from the
+`build_data.py` turns `models/*_2026.parquet` and the cached pitches into the
+tables the app reads (`dashboard/data/`, gitignored); re-run it whenever the
+final models are refitted. What-if mode also runs the saved models in `models/`
+live. Launch from the
 repository root: Streamlit reads its theme (the larger base font) from
 `.streamlit/config.toml` in the launch directory.
 
@@ -200,6 +202,7 @@ notebooks/final_models.ipynb      final models: fitted, saved, scored on 2026
 
 dashboard/build_data.py           aggregates the 2026 scores into the dashboard's tables
 dashboard/app.py                  the Streamlit dashboard
+dashboard/what_if.py              scores a moved pitch, or a changed count or type, for the at-bat page
 .streamlit/config.toml            the dashboard's theme (base font size)
 
 models/                           saved final models and 2026 scores (gitignored)

@@ -172,8 +172,8 @@ MB, ~40s → ~0.1s per season); `load_seasons()` is the entry point and applies
 - `dashboard/` — a Streamlit app over the 2026 scores (`dashboard` dependency
   group). `build_data.py` aggregates `models/*_2026.parquet` into
   `dashboard/data/` (gitignored), which `app.py` reads; re-run it after the
-  final models are refitted. The scores are the saved ones; the only model there
-  is a league swing propensity (2026, cross-fitted by game), used to rank the
+  final models are refitted. The scores are the saved ones; the only model fitted
+  there is a league swing propensity (2026, cross-fitted by game), used to rank the
   best and costliest decisions by value over a typical hitter, since raw
   `signed_edge` ranks obvious 3-2 takes first. It is display only and never
   touches a score. It also writes every pitch each qualified hitter saw
@@ -181,6 +181,13 @@ MB, ~40s → ~0.1s per season); `load_seasons()` is the entry point and applies
   At-bat page; pitches with no score say why. The propensity depends only on the
   pitches, so it is fitted once and saved
   (`dashboard/data/league_p_swing.parquet`); `--refit` forces a refit.
+  The At-bat page's what-if mode is the one place the app runs the final models
+  (`what_if.py`): it moves a real pitch or changes its count, keeping speed,
+  movement and release as thrown, or swaps in that pitcher's typical pitch of
+  another type (`arsenals.parquet`; never change the type label alone), and looks up the hitter's surfaces from
+  `surfaces.parquet`. An unmoved pitch must get exactly its saved values;
+  `build_data.py` asserts this on every build, so locations in
+  `at_bats.parquet` stay float64 (a rounded one can land on another grid node).
 - Key EDA results now in `FINDINGS.md`: ABS band is exactly
   27%–53.5% of height; run values drift 0.006 runs on a pitch-weighted
   average and ≤0.024 for the cells covering 95% of pitches (one table per
